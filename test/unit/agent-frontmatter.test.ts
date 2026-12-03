@@ -899,6 +899,32 @@ Do work
 });
 
 describe("package-provided agents", () => {
+	it("limits configured discovery to declared packages and isolates mode caches", () => withTempHome((home) => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-configured-"));
+		tempDirs.push(dir);
+		const config = path.join(home, ".pi", "agent");
+		for (const name of ["declared", "transitive"]) {
+			const root = path.join(config, "npm", "node_modules", name);
+			writeJson(path.join(root, "package.json"), { name, "pi-cciotti": { agents: ["./agents"] } });
+			writeAgent(path.join(root, "agents", "reviewer.md"), `---\nname: reviewer\npackage: ${name}\ndescription: Review.\n---\nReview.\n`);
+		}
+		writeJson(path.join(config, "settings.json"), { packages: ["npm:declared"] });
+		const old = process.env.PI_CCIOTTI_PACKAGE_DISCOVERY;
+		try {
+			process.env.PI_CCIOTTI_PACKAGE_DISCOVERY = "all";
+			assert.ok(discoverAgentsAll(dir).package.some(a => a.name === "transitive.reviewer"));
+			process.env.PI_CCIOTTI_PACKAGE_DISCOVERY = "configured";
+			const names = discoverAgentsAll(dir).package.map(a => a.name);
+			assert.ok(names.includes("declared.reviewer"));
+			assert.ok(!names.includes("transitive.reviewer"));
+			process.env.PI_CCIOTTI_PACKAGE_DISCOVERY = "all";
+			assert.ok(discoverAgentsAll(dir).package.some(a => a.name === "transitive.reviewer"));
+		} finally {
+			if (old === undefined) delete process.env.PI_CCIOTTI_PACKAGE_DISCOVERY;
+			else process.env.PI_CCIOTTI_PACKAGE_DISCOVERY = old;
+		}
+	}));
+
 	it("discovers package agents from installed package manifests", () => withTempHome(() => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-package-discovery-"));
 		tempDirs.push(dir);

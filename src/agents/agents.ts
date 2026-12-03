@@ -594,6 +594,10 @@ function collectSettingsPackageRoots(settingsFile: string, baseDir: string): str
 	return roots;
 }
 
+function packageDiscoveryMode(): "configured" | "all" {
+	return process.env.PI_CCIOTTI_PACKAGE_DISCOVERY === "configured" ? "configured" : "all";
+}
+
 function collectPackageSubagentPaths(cwd: string, options: { includeUser: boolean; includeProject: boolean } = { includeUser: true, includeProject: true }): PackageSubagentPaths {
 	const agentDir = getAgentDir();
 	const projectRoot = findConfiguredProjectRoot(cwd) ?? cwd;
@@ -618,17 +622,25 @@ function collectPackageSubagentPaths(cwd: string, options: { includeUser: boolea
 	if (options.includeProject) {
 		const projectConfigDir = getProjectConfigDir(projectRoot);
 		const nodeModulesDir = path.join(projectConfigDir, "npm", "node_modules");
-		packageRoots.push(...collectPackageRootsFromNodeModules(nodeModulesDir, watchPaths).map((root) => ({ root, scope: "project" as const })));
-		packageRoots.push(...collectScopedSettingsRoots("project", path.join(projectConfigDir, "settings.json"), projectConfigDir).map((root) => ({ root, scope: "project" as const })));
+		const settingsFile = path.join(projectConfigDir, "settings.json");
+		const configuredRoots = collectScopedSettingsRoots("project", settingsFile, projectConfigDir);
+		if (packageDiscoveryMode() === "all") {
+			packageRoots.push(...collectPackageRootsFromNodeModules(nodeModulesDir, watchPaths).map((root) => ({ root, scope: "project" as const })));
+		}
+		packageRoots.push(...configuredRoots.map((root) => ({ root, scope: "project" as const })));
 	}
 
 	if (options.includeUser) {
 		const nodeModulesDir = path.join(agentDir, "npm", "node_modules");
-		packageRoots.push(...collectPackageRootsFromNodeModules(nodeModulesDir, watchPaths).map((root) => ({ root, scope: "user" as const })));
-		packageRoots.push(...collectScopedSettingsRoots("user", path.join(agentDir, "settings.json"), agentDir).map((root) => ({ root, scope: "user" as const })));
+		const settingsFile = path.join(agentDir, "settings.json");
+		const configuredRoots = collectScopedSettingsRoots("user", settingsFile, agentDir);
+		if (packageDiscoveryMode() === "all") {
+			packageRoots.push(...collectPackageRootsFromNodeModules(nodeModulesDir, watchPaths).map((root) => ({ root, scope: "user" as const })));
+		}
+		packageRoots.push(...configuredRoots.map((root) => ({ root, scope: "user" as const })));
 	}
 
-	if (options.includeUser) {
+	if (options.includeUser && packageDiscoveryMode() === "all") {
 		const globalRoot = getGlobalNpmRoot();
 		if (globalRoot) {
 			packageRoots.push(...collectPackageRootsFromNodeModules(globalRoot, watchPaths).map((root) => ({ root, scope: "user" as const })));
@@ -2574,7 +2586,7 @@ function buildAgentDiscoverySources(cwd: string, preferredModelProvider?: string
 }
 
 function getAgentDiscoverySources(cwd: string, preferredModelProvider?: string): AgentDiscoverySources {
-	const key = discoveryCacheKey(cwd, preferredModelProvider);
+	const key = `${packageDiscoveryMode()}\u0000${discoveryCacheKey(cwd, preferredModelProvider)}`;
 	const cached = agentDiscoveryCache.get(key);
 	if (cached && cached.fingerprint === discoveryFingerprint(cached.sources)) {
 		return cached.sources;

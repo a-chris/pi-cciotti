@@ -806,6 +806,17 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		});
 	});
 
+	it("does not decorate a missed status lookup with budget or capacity lines", async () => {
+		const executor = makeExecutor([makeAgent("echo")], { maxSubagentSpawnsPerSession: 4 }, false, { sessionId: "session-123", count: 3, configuredLimit: 4, granted: 1, grantHistory: [] });
+
+		const missed = await executor.execute("status-missed", { action: "status", id: "no-such-run" }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
+
+		assert.equal(missed.isError, true);
+		assert.match(missed.content[0]?.text ?? "", /Async run not found for 'no-such-run'\. No run matches that id or prefix\./);
+		// An error is not a status payload: budget and capacity lines were appended to it before.
+		assert.doesNotMatch(missed.content[0]?.text ?? "", /Spawn budget|Active async capacity/);
+	});
+
 	it("applies bounded root-interactive spawn-budget grants", async () => {
 		mockPi.onCall({ output: "continued after grant" });
 		const spawnState = { sessionId: "session-123", count: 1 };

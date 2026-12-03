@@ -93,7 +93,7 @@ import { resolveAuthorityDecision } from "../../policy/authority.ts";
 import { handleInspectorAction, INSPECTOR_ACTIONS } from "../../inspectors/actions.ts";
 import { createBuiltinInspectorPlugins } from "../../inspectors/plugins.ts";
 import { previewSimpleWorkflowRun, runWorkflowScript, validateWorkflowScript, WorkflowScriptError, type WorkflowReceiptResumeReference, type WorkflowScriptChildResult, type WorkflowSteerOptions, type WorkflowSteerResult } from "../../workflows/scripted-workflow.ts";
-import { formatIncrementalChildCompletion, incrementalChildCompletionTriggersTurn } from "../background/notify.ts";
+import { formatIncrementalChildCompletion } from "../background/notify.ts";
 import { executeWorkflowHostCommand, resolveWorkflowHostOutputClaimPath, type WorkflowHostCommandParams, type WorkflowHostCommandResult } from "../../workflows/host-command.ts";
 import { buildWorkflowReceipt, readWorkflowReceipt, workflowReceiptPath, resolveWorkflowReceiptResumeEntry, writeWorkflowReceipt, type WorkflowReceipt, type WorkflowReceiptState } from "../../workflows/workflow-receipt.ts";
 import { upsertHostStep, validHostStepNodes } from "../shared/host-step-status.ts";
@@ -4630,17 +4630,22 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 									outcome: notification.outcome,
 									workflowRunning: notification.workflowRunning,
 								});
-								try {
-									deps.pi.sendMessage(
-										{
-											customType: "subagent-incremental-child-notify",
-											content: formatIncrementalChildCompletion(notification),
-											display: notification.outcome !== "completed",
-										},
-										{ triggerTurn: incrementalChildCompletionTriggersTurn(notification) },
-									);
-								} catch (sendError) {
-									console.error(`Failed to send incremental child completion notification for '${notification.childKey}':`, sendError);
+								// A successful child of a running workflow needs no decision: status and the workflow's final
+								// notice carry it. One model-visible message per child grows the parent's context, and a burst
+								// of them moves the cache breakpoint past the provider's lookback (#3392).
+								if (notification.outcome !== "completed" || !notification.workflowRunning) {
+									try {
+										deps.pi.sendMessage(
+											{
+												customType: "subagent-incremental-child-notify",
+												content: formatIncrementalChildCompletion(notification),
+												display: notification.outcome !== "completed",
+											},
+											{ triggerTurn: true },
+										);
+									} catch (sendError) {
+										console.error(`Failed to send incremental child completion notification for '${notification.childKey}':`, sendError);
+									}
 								}
 								deps.refreshResultDelivery?.();
 							},

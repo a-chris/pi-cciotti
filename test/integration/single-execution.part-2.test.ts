@@ -2524,6 +2524,8 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 			assert.equal(args[args.indexOf("--session") + 1], sessionFile);
 		}
 		assert.match(readAllCallArgs(true)[1]?.at(-1) ?? "", /Continue from the current files and transcript/);
+		// Abort-recovery state stays off the child result: the object reaches tool details, which must stay plain JSON.
+		assert.deepEqual(Reflect.ownKeys(result).filter((key) => typeof key === "symbol"), []);
 	});
 
 	it("does not recover a compaction abort without a retained session", async () => {

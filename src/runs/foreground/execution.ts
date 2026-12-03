@@ -318,8 +318,8 @@ function structuredDelegationProgressChanged(
 
 
 const STOPPED_BEFORE_COMPLETION_ERROR = "Subagent stopped before completion.";
-const AFTER_COMPACTION_SETTLEMENT = Symbol("afterCompactionSettlement");
-type AbortRecoverySingleResult = SingleResult & { [AFTER_COMPACTION_SETTLEMENT]?: true };
+// Kept off the result so the object returned in tool details stays plain JSON.
+const attemptRecoveryState = new WeakMap<SingleResult, { afterCompactionSettlement: boolean }>();
 
 
 async function runSingleAttempt(
@@ -1291,9 +1291,7 @@ async function runSingleAttempt(
 		})();
 	});
 	result.exitCode = exitCode;
-	if (afterCompactionSettlement) {
-		(result as AbortRecoverySingleResult)[AFTER_COMPACTION_SETTLEMENT] = true;
-	}
+	attemptRecoveryState.set(result, { afterCompactionSettlement });
 	if (interruptedByControl) {
 		result.exitCode = 0;
 		result.interrupted = true;
@@ -1827,7 +1825,7 @@ async function runSyncCompletionInner(
 				structuredOutputFailed: attemptResult.structuredOutputFailed,
 				acceptanceFailed: false,
 				currentTool: attemptResult.progress?.currentTool,
-				afterCompactionSettlement: (attemptResult as AbortRecoverySingleResult)[AFTER_COMPACTION_SETTLEMENT],
+				afterCompactionSettlement: attemptRecoveryState.get(attemptResult)?.afterCompactionSettlement,
 			});
 			if (recovery.action === "resume") {
 				recoveringAbort = true;

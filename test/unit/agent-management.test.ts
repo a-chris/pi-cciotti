@@ -23,6 +23,16 @@ function readText(result: { content: Array<{ type: string; text?: string }> }): 
 	return first.text;
 }
 
+/** Declare project packages so package agents load without the installed-package scan. */
+function declareProjectPackages(...sources: string[]): void {
+	const settingsPath = path.join(tempDir, ".pi", "settings.json");
+	const existing = fs.existsSync(settingsPath)
+		? JSON.parse(fs.readFileSync(settingsPath, "utf-8")) as Record<string, unknown>
+		: {};
+	const packages = Array.isArray(existing.packages) ? existing.packages as unknown[] : [];
+	fs.writeFileSync(settingsPath, JSON.stringify({ ...existing, packages: [...packages, ...sources] }, null, 2));
+}
+
 describe("agent management config parsing", () => {
 	beforeEach(() => {
 		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-management-"));
@@ -430,6 +440,7 @@ async: true
 ---
 Advise only.
 `);
+		declareProjectPackages("npm:test-surf");
 		const dispose = registerExternalJobProvider({
 			name: "test-surf-oracle",
 			start: () => ({ providerJobId: "job", state: "completed" }),
@@ -470,6 +481,7 @@ runner:
 ---
 Advise only.
 `);
+		declareProjectPackages("npm:test-surf");
 		const key = Symbol.for(EXTERNAL_JOB_PROVIDER_REGISTRY_KEY);
 		const globals = globalThis as Record<PropertyKey, unknown>;
 		const previous = globals[key];
@@ -1640,7 +1652,7 @@ Drive the failing test first.
 			"Explicitly disable thinking.",
 		].join("\n"));
 		const settingsPath = path.join(tempDir, ".pi", "settings.json");
-		fs.writeFileSync(settingsPath, JSON.stringify({ subagents: { agentOverrides: { reviewer: { disabled: true } } } }));
+		fs.writeFileSync(settingsPath, JSON.stringify({ packages: ["npm:model-agents"], subagents: { agentOverrides: { reviewer: { disabled: true } } } }));
 
 		const ctx = {
 			cwd: tempDir,

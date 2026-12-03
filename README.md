@@ -157,7 +157,3 @@ The full reference lives in `docs/`:
 | [Missions](docs/missions.md) | Durable mission records, delivery receipts, run recovery. |
 | [Configuration](docs/configuration.md) | Every `config.json` key and environment variable. |
 | [Extension API](docs/extension-api.md) | The RPC, delegation API, preflight, capability ceilings, [trusted workflow resources](docs/extension-api.md#trusted-workflow-resources), background-work providers. |
-
-### Package discovery performance
-
-Set `PI_CCIOTTI_PACKAGE_DISCOVERY=configured` to discover package agents only from packages declared in Pi user/project settings (plus the project root). Built-in and standalone user/project agents are unaffected. The default `all` preserves discovery of installed npm packages and global npm packages. Packages that are not explicitly declared may be omitted in `configured` mode.

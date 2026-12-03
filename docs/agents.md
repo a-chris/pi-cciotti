@@ -19,7 +19,7 @@ Lowest to highest priority:
 | Scope | Path |
 |-------|------|
 | Builtin | `~/.pi/agent/extensions/subagent/agents/` |
-| Installed package | `package.json` `pi-cciotti.agents` or `pi.subagents.agents` |
+| Installed package | `package.json` `pi-cciotti.agents` or `pi.subagents.agents`, for packages declared in settings `packages` |
 | User | `~/.pi/agent/agents/**/*.md` |
 | Project | Project config `agents/**/*.md` (`.pi/agents/**/*.md` in standard Pi) |
 
@@ -30,6 +30,7 @@ Discovery notes:
 - User and project settings can add extra recursive scan roots with `subagents.agentScanDirs`; fixed user/project agent directories keep higher priority than same-name agents from scan roots.
 - Use `subagents.agentExcludeDirs` to prune literal directory subtrees without disabling legacy agents. See [configuration.md](configuration.md#excluded-agent-directories-settings) for path resolution, scope, and exemptions.
 - Installed Pi packages can expose agent directories from either `{"pi-cciotti":{"agents":["./agents"]}}` or `{"pi":{"subagents":{"agents":["./agents"]}}}` in their package manifest. Package agents load above builtins and below user/project agents.
+- A package is **declared** when its source is listed in the `packages` array of the user or project settings file; `pi install npm:<name>` adds that entry. Only declared packages are read by default. An **undeclared** package that sits in `node_modules` without being listed is ignored unless `subagents.extraPackageAgentSources: ["nodeModules"]` is set, which also scans installed and global npm packages. See [configuration.md](configuration.md#extra-package-agent-sources-settings).
 - Use `agentScope: "user" | "project" | "both"` to control discovery. `both` is the default, and project definitions win runtime-name collisions.
 
 ## Builtin agents

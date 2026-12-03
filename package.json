@@ -100,7 +100,7 @@
   "dependencies": {
     "acorn": "8.18.0",
     "jiti": "2.7.0",
-    "undici": "8.10.0",
+    "undici": "8.12.3",
     "yaml": "2.8.3"
   },
   "devDependencies": {
@@ -114,5 +114,8 @@
     "knip": "6.39.0",
     "oxlint": "1.80.0",
     "typescript": "5.9.3"
+  },
+  "overrides": {
+    "undici": "$undici"
   }
 }

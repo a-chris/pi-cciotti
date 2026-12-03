@@ -32,6 +32,26 @@ Add recursive user or project agent roots with `subagents.agentScanDirs` in Pi s
 
 Entries support `~` expansion. A single `*` path segment expands one directory level, so package-like folders can each expose an `agents/` directory. Missing directories are ignored. Fixed user/project agent directories still win over same-name agents from scan roots.
 
+## Extra package agent sources (settings)
+
+Agent definitions shipped inside npm packages load from the packages your settings declare. A package is **declared** when its source appears in the `packages` array of `~/.pi/agent/settings.json` (user) or `.pi/settings.json` (project); `pi install` writes that entry for you. Declared packages are always read, so no value here can switch them off.
+
+A package that sits in `node_modules` without being declared is **undeclared**, and its agents are not discovered unless you opt into scanning:
+
+```json
+{
+  "subagents": {
+    "extraPackageAgentSources": ["nodeModules"]
+  }
+}
+```
+
+The default is `[]`: discovery reads only declared packages, which avoids walking every installed dependency on each discovery call. `"nodeModules"` adds installed-package scanning: the project `.pi/npm/node_modules`, the user `~/.pi/agent/npm/node_modules`, and the global npm root. Each scope opts in for its own directories; a user-settings opt-in also enables the global npm root, while a project-settings opt-in scans only that project's installed packages. The global root is skipped in offline mode (`PI_OFFLINE`) and resolves through `APPDATA` on Windows, as before.
+
+This setting controls lookup cost, not trust: a project settings file can declare its own packages either way. Unknown values fail closed with an error naming the settings file, and `[]` duplicates are collapsed. Only `"nodeModules"` is accepted today.
+
+When an agent name does not resolve and no package directory was consulted, the `Unknown agent` error suggests declaring the package or enabling this source.
+
 ## Excluded agent directories (settings)
 
 Prune directory subtrees from recursive agent-definition discovery with `subagents.agentExcludeDirs`:

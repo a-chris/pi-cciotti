@@ -345,6 +345,9 @@ export function formatUnknownAgentError(name: string, context: UnknownAgentDiagn
 	const agents = [...context.agents]
 		.sort((left, right) => left.name.localeCompare(right.name) || left.source.localeCompare(right.source))
 		.map((agent) => `- ${agent.name} (${agent.source})`);
+	const packageHint = context.directories.some((directory) => directory.source === "package")
+		? []
+		: ["If this agent ships in an npm package, declare it with `pi install` or add it to the settings `packages` list; to also scan installed packages (and global npm), set `subagents.extraPackageAgentSources: [\"nodeModules\"]`."];
 	return [
 		`${prefix}: ${name}`,
 		`Effective cwd: ${path.resolve(context.cwd)}`,
@@ -352,6 +355,7 @@ export function formatUnknownAgentError(name: string, context: UnknownAgentDiagn
 		...(directories.length ? directories : ["- (none)"]),
 		"Discovered agents:",
 		...(agents.length ? agents : ["- (none)"]),
+		...packageHint,
 	].join("\n");
 }
 
@@ -575,9 +579,8 @@ function collectPackageRootsFromNodeModules(nodeModulesDir: string, watchPaths?:
 	return roots;
 }
 
-function collectSettingsPackageRoots(settingsFile: string, baseDir: string): string[] {
-	const settings = readSettingsFileStrict(settingsFile);
-	const packages = (settings as { packages?: unknown }).packages;
+function collectSettingsPackageRoots(settings: Record<string, unknown>, baseDir: string): string[] {
+	const packages = settings.packages;
 	if (!Array.isArray(packages)) return [];
 
 	const roots: string[] = [];
@@ -594,6 +597,31 @@ function collectSettingsPackageRoots(settingsFile: string, baseDir: string): str
 	return roots;
 }
 
+/** Extra package sources beyond the declared `packages` list. */
+const EXTRA_PACKAGE_AGENT_SOURCES = ["nodeModules"] as const;
+type ExtraPackageAgentSource = (typeof EXTRA_PACKAGE_AGENT_SOURCES)[number];
+
+/**
+ * Read `subagents.extraPackageAgentSources` from one settings file.
+ * The declared `packages` list is always used; this only adds optional sources,
+ * so no value here can switch declared packages off.
+ */
+function readExtraPackageAgentSources(settings: Record<string, unknown>, filePath: string): ExtraPackageAgentSource[] {
+	const subagents = settings.subagents;
+	if (!subagents || typeof subagents !== "object" || Array.isArray(subagents)) return [];
+	const raw = (subagents as { extraPackageAgentSources?: unknown }).extraPackageAgentSources;
+	if (raw === undefined) return [];
+	if (!Array.isArray(raw) || raw.some((item) => typeof item !== "string" || !item.trim())) {
+		throw new Error(`Subagent settings in '${filePath}' have invalid 'extraPackageAgentSources'; expected an array of non-empty strings.`);
+	}
+	const values = [...new Set(raw.map((item) => (item as string).trim()))];
+	const unknown = values.filter((value) => !(EXTRA_PACKAGE_AGENT_SOURCES as readonly string[]).includes(value));
+	if (unknown.length > 0) {
+		throw new Error(`Subagent settings in '${filePath}' have invalid 'extraPackageAgentSources'; unknown source '${unknown[0]}'; expected ${EXTRA_PACKAGE_AGENT_SOURCES.map((source) => `'${source}'`).join(" or ")}.`);
+	}
+	return values as ExtraPackageAgentSource[];
+}
+
 function collectPackageSubagentPaths(cwd: string, options: { includeUser: boolean; includeProject: boolean } = { includeUser: true, includeProject: true }): PackageSubagentPaths {
 	const agentDir = getAgentDir();
 	const projectRoot = findConfiguredProjectRoot(cwd) ?? cwd;
@@ -602,9 +630,13 @@ function collectPackageSubagentPaths(cwd: string, options: { includeUser: boolea
 	];
 	const watchPaths: string[] = [path.join(projectRoot, "package.json")];
 	const settingsErrors: Partial<Record<PackageSettingsScope, Error>> = {};
-	const collectScopedSettingsRoots = (scope: PackageSettingsScope, settingsFile: string, baseDir: string): string[] => {
+	const collectScopeSources = (scope: PackageSettingsScope, settingsFile: string, baseDir: string): { roots: string[]; extraSources: ExtraPackageAgentSource[] } => {
 		try {
-			return collectSettingsPackageRoots(settingsFile, baseDir);
+			const settings = readSettingsFileStrict(settingsFile);
+			return {
+				roots: collectSettingsPackageRoots(settings, baseDir),
+				extraSources: readExtraPackageAgentSources(settings, settingsFile),
+			};
 		} catch (error) {
 			// The raw source snapshot includes both settings scopes. Defer a
 			// strict failure until a projection actually selects this scope so an
@@ -612,27 +644,28 @@ function collectPackageSubagentPaths(cwd: string, options: { includeUser: boolea
 			settingsErrors[scope] = error instanceof Error
 				? error
 				: new Error(`Failed to read settings file '${settingsFile}': ${String(error)}`, { cause: error });
-			return [];
+			return { roots: [], extraSources: [] };
 		}
 	};
 	if (options.includeProject) {
 		const projectConfigDir = getProjectConfigDir(projectRoot);
-		const nodeModulesDir = path.join(projectConfigDir, "npm", "node_modules");
-		packageRoots.push(...collectPackageRootsFromNodeModules(nodeModulesDir, watchPaths).map((root) => ({ root, scope: "project" as const })));
-		packageRoots.push(...collectScopedSettingsRoots("project", path.join(projectConfigDir, "settings.json"), projectConfigDir).map((root) => ({ root, scope: "project" as const })));
-	}
-
-	if (options.includeUser) {
-		const nodeModulesDir = path.join(agentDir, "npm", "node_modules");
-		packageRoots.push(...collectPackageRootsFromNodeModules(nodeModulesDir, watchPaths).map((root) => ({ root, scope: "user" as const })));
-		packageRoots.push(...collectScopedSettingsRoots("user", path.join(agentDir, "settings.json"), agentDir).map((root) => ({ root, scope: "user" as const })));
-	}
-
-	if (options.includeUser) {
-		const globalRoot = getGlobalNpmRoot();
-		if (globalRoot) {
-			packageRoots.push(...collectPackageRootsFromNodeModules(globalRoot, watchPaths).map((root) => ({ root, scope: "user" as const })));
+		const { roots, extraSources } = collectScopeSources("project", path.join(projectConfigDir, "settings.json"), projectConfigDir);
+		if (extraSources.includes("nodeModules")) {
+			packageRoots.push(...collectPackageRootsFromNodeModules(path.join(projectConfigDir, "npm", "node_modules"), watchPaths).map((root) => ({ root, scope: "project" as const })));
 		}
+		packageRoots.push(...roots.map((root) => ({ root, scope: "project" as const })));
+	}
+
+	if (options.includeUser) {
+		const { roots, extraSources } = collectScopeSources("user", path.join(agentDir, "settings.json"), agentDir);
+		if (extraSources.includes("nodeModules")) {
+			packageRoots.push(...collectPackageRootsFromNodeModules(path.join(agentDir, "npm", "node_modules"), watchPaths).map((root) => ({ root, scope: "user" as const })));
+			const globalRoot = getGlobalNpmRoot();
+			if (globalRoot) {
+				packageRoots.push(...collectPackageRootsFromNodeModules(globalRoot, watchPaths).map((root) => ({ root, scope: "user" as const })));
+			}
+		}
+		packageRoots.push(...roots.map((root) => ({ root, scope: "user" as const })));
 	}
 
 	const seenRoots = new Map<string, Set<PackageScope>>();

@@ -29,6 +29,16 @@ function makeProjectSkill(cwd: string, name: string, body: string, description =
 	writeSkillFile(skillDir, body, description);
 }
 
+/** Declare the installed-package scan for an agent dir, since it is opt-in. */
+function enableNodeModulesPackageSource(agentDir: string): void {
+	fs.mkdirSync(agentDir, { recursive: true });
+	fs.writeFileSync(
+		path.join(agentDir, "settings.json"),
+		JSON.stringify({ subagents: { extraPackageAgentSources: ["nodeModules"] } }),
+		"utf-8",
+	);
+}
+
 function makeProjectPackageSkill(cwd: string, packageName: string, name: string, body: string): void {
 	const packageRoot = path.join(cwd, ".pi", "npm", "node_modules", packageName);
 	makePackageSkill(packageRoot, name, body, packageName);
@@ -341,6 +351,7 @@ describe("skills filesystem fallback", () => {
 		const marker = path.join(tempDir, "npm-calls.txt");
 		fs.mkdirSync(binDir, { recursive: true });
 		fs.mkdirSync(fakeHome, { recursive: true });
+		enableNodeModulesPackageSource(path.join(fakeHome, ".pi", "agent"));
 		fs.writeFileSync(
 			path.join(binDir, "npm"),
 			"#!/bin/sh\nprintf 'npm-root-called\\n' >> \"$PI_DISCOVERY_MARKER\"\nexit 1\n",
@@ -377,6 +388,7 @@ describe("skills filesystem fallback", () => {
 					...process.env,
 					HOME: fakeHome,
 					USERPROFILE: fakeHome,
+					PI_CODING_AGENT_DIR: path.join(fakeHome, ".pi", "agent"),
 					PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
 					PI_DISCOVERY_MARKER: marker,
 					PI_OFFLINE: "1",
@@ -453,10 +465,13 @@ Windows global agent.
 		const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
 		const previousAppData = process.env.APPDATA;
 		const previousPath = process.env.PATH;
+		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 		try {
 			Object.defineProperty(process, "platform", { value: "win32" });
 			process.env.APPDATA = appData;
 			process.env.PATH = `${binDir}${path.delimiter}${previousPath ?? ""}`;
+			process.env.PI_CODING_AGENT_DIR = path.join(tempDir, "agent-home");
+			enableNodeModulesPackageSource(process.env.PI_CODING_AGENT_DIR);
 
 			const skills = await importSkillsFresh();
 			assert.ok(skills.discoverAvailableSkills(tempDir).some((skill) => skill.name === "windows-global-skill"));
@@ -470,6 +485,8 @@ Windows global agent.
 			else process.env.APPDATA = previousAppData;
 			if (previousPath === undefined) delete process.env.PATH;
 			else process.env.PATH = previousPath;
+			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
 		}
 	});
 
@@ -522,8 +539,11 @@ Fallback global agent.
 		const previousComSpec = process.env.ComSpec;
 		const previousMarkerEnv = process.env.PI_TEST_NPM_MARKER;
 		const previousFallbackRootEnv = process.env.PI_TEST_FALLBACK_ROOT;
+		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 		try {
 			Object.defineProperty(process, "platform", { value: "win32" });
+			process.env.PI_CODING_AGENT_DIR = path.join(tempDir, "agent-home");
+			enableNodeModulesPackageSource(process.env.PI_CODING_AGENT_DIR);
 			process.env.APPDATA = appData;
 			process.env.PATH = `${binDir}${path.delimiter}${previousPath ?? ""}`;
 			if (os.platform() !== "win32") process.env.ComSpec = path.join(binDir, "cmd.exe");
@@ -548,6 +568,8 @@ Fallback global agent.
 			else process.env.PI_TEST_NPM_MARKER = previousMarkerEnv;
 			if (previousFallbackRootEnv === undefined) delete process.env.PI_TEST_FALLBACK_ROOT;
 			else process.env.PI_TEST_FALLBACK_ROOT = previousFallbackRootEnv;
+			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
 		}
 	});
 

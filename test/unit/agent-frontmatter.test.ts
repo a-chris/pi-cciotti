@@ -899,10 +899,69 @@ Do work
 });
 
 describe("package-provided agents", () => {
+	it("hides undeclared installed packages and reveals them only with an extra source", () => withTempHome((home) => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-configured-"));
+		tempDirs.push(dir);
+		const config = path.join(home, ".pi", "agent");
+		for (const name of ["declared", "transitive"]) {
+			const root = path.join(config, "npm", "node_modules", name);
+			writeJson(path.join(root, "package.json"), { name, "pi-cciotti": { agents: ["./agents"] } });
+			writeAgent(path.join(root, "agents", "reviewer.md"), `---\nname: reviewer\npackage: ${name}\ndescription: Review.\n---\nReview.\n`);
+		}
+		const settingsPath = path.join(config, "settings.json");
+		writeJson(settingsPath, { packages: ["npm:declared"] });
+
+		const declaredOnly = discoverAgentsAll(dir).package.map(a => a.name);
+		assert.ok(declaredOnly.includes("declared.reviewer"));
+		assert.ok(!declaredOnly.includes("transitive.reviewer"));
+
+		writeJson(settingsPath, { packages: ["npm:declared"], subagents: { extraPackageAgentSources: ["nodeModules"] } });
+		const withScan = discoverAgentsAll(dir).package.map(a => a.name);
+		assert.ok(withScan.includes("declared.reviewer"));
+		assert.ok(withScan.includes("transitive.reviewer"));
+
+		// A settings change must invalidate the cached snapshot in both directions.
+		writeJson(settingsPath, { packages: ["npm:declared"] });
+		const backToDeclared = discoverAgentsAll(dir).package.map(a => a.name);
+		assert.ok(backToDeclared.includes("declared.reviewer"));
+		assert.ok(!backToDeclared.includes("transitive.reviewer"));
+	}));
+
+	it("keeps project extra sources inside the project scope", () => withTempHome(() => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-extra-source-scope-"));
+		tempDirs.push(dir);
+		const root = path.join(dir, ".pi", "npm", "node_modules", "scoped-pkg");
+		writeJson(path.join(root, "package.json"), { name: "scoped-pkg", "pi-cciotti": { agents: ["./agents"] } });
+		writeAgent(path.join(root, "agents", "reviewer.md"), `---\nname: reviewer\npackage: scoped-pkg\ndescription: Review.\n---\nReview.\n`);
+		writeJson(path.join(dir, ".pi", "settings.json"), { subagents: { extraPackageAgentSources: ["nodeModules"] } });
+
+		assert.ok(discoverAgents(dir, "project").agents.some((agent) => agent.name === "scoped-pkg.reviewer"));
+		assert.ok(!discoverAgents(dir, "user").agents.some((agent) => agent.name === "scoped-pkg.reviewer"));
+	}));
+
+	it("fails closed on an unknown extra package agent source", () => withTempHome(() => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-extra-source-invalid-"));
+		tempDirs.push(dir);
+		const settingsPath = path.join(dir, ".pi", "settings.json");
+		writeJson(settingsPath, { subagents: { extraPackageAgentSources: ["pnpmStore"] } });
+
+		assert.throws(() => discoverAgentsAll(dir), (error: unknown) => {
+			const message = error instanceof Error ? error.message : String(error);
+			assert.match(message, /invalid 'extraPackageAgentSources'/);
+			assert.match(message, /unknown source 'pnpmStore'/);
+			assert.match(message, /'nodeModules'/);
+			return true;
+		});
+
+		writeJson(settingsPath, { subagents: { extraPackageAgentSources: "nodeModules" } });
+		assert.throws(() => discoverAgentsAll(dir), /expected an array of non-empty strings/);
+	}));
+
 	it("discovers package agents from installed package manifests", () => withTempHome(() => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-package-discovery-"));
 		tempDirs.push(dir);
 		const workflowRoot = path.join(dir, ".pi", "npm", "node_modules", "my-pi-workflow");
+		writeJson(path.join(dir, ".pi", "settings.json"), { packages: ["npm:my-pi-workflow"] });
 		writeJson(path.join(workflowRoot, "package.json"), {
 			name: "my-pi-workflow",
 			version: "1.2.3",
@@ -1019,6 +1078,7 @@ Review the work.
 		const nested = path.join(dir, "packages", "app", "src");
 		const packageRoot = path.join(dir, ".pi", "npm", "node_modules", "nested-workflow");
 		fs.mkdirSync(nested, { recursive: true });
+		writeJson(path.join(dir, ".pi", "settings.json"), { packages: ["npm:nested-workflow"] });
 		writeJson(path.join(packageRoot, "package.json"), {
 			name: "nested-workflow",
 			"pi-cciotti": {
@@ -1076,6 +1136,7 @@ Plan outer project work.
 		fs.mkdirSync(nestedConfigDir, { recursive: true });
 		fs.writeFileSync(path.join(dir, ".git"), "gitdir: ../.git/worktrees/app\n", "utf-8");
 		writeJson(path.join(dir, ".pi", "settings.json"), {
+			packages: ["npm:outer-workflow"],
 			subagents: {
 				projectRootResolution: "git-root",
 				agentOverrides: {
@@ -1155,6 +1216,7 @@ Plan outer project work.
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-broad-package-skills-"));
 		tempDirs.push(dir);
 		const packageRoot = path.join(dir, ".pi", "npm", "node_modules", "broad-workflow");
+		writeJson(path.join(dir, ".pi", "settings.json"), { packages: ["npm:broad-workflow"] });
 		writeJson(path.join(packageRoot, "package.json"), {
 			name: "broad-workflow",
 			"pi-cciotti": {
@@ -1286,6 +1348,7 @@ Project scout.
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-package-readonly-"));
 		tempDirs.push(dir);
 		const packageRoot = path.join(dir, ".pi", "npm", "node_modules", "readonly-workflow");
+		writeJson(path.join(dir, ".pi", "settings.json"), { packages: ["npm:readonly-workflow"] });
 		writeJson(path.join(packageRoot, "package.json"), {
 			name: "readonly-workflow",
 			"pi-cciotti": {

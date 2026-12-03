@@ -213,6 +213,7 @@ function stripChildBoundaryInstructions(prompt: string): string {
 	return rewritten.replace(/^(?:[ \t]*\r?\n)+/, "");
 }
 
+/** Order is deliberate: boundary first, agent body, then the structured-output contract last when options.structuredOutput is true. */
 export function rewriteSubagentPrompt(
 	prompt: string,
 	options: { inheritProjectContext: boolean; inheritGlobalContext: boolean; inheritSkills: boolean; structuredOutput?: boolean },
@@ -231,7 +232,7 @@ export function rewriteSubagentPrompt(
 	rewritten = stripChildBoundaryInstructions(rewritten);
 	const boundary = CHILD_SUBAGENT_BOUNDARY_INSTRUCTIONS;
 	const structured = options.structuredOutput ? `\n\n${STRUCTURED_OUTPUT_INSTRUCTIONS}` : "";
-	return `${boundary}${structured}\n\n${rewritten}`;
+	return `${boundary}\n\n${rewritten}${structured}`;
 }
 
 function isParentOnlySubagentMessage(message: RuntimeValue): boolean {

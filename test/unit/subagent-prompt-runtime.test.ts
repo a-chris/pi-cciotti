@@ -505,6 +505,40 @@ describe("subagent prompt runtime", () => {
 		assert.equal(rewriteSubagentPrompt(rewritten, { inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: true }).lastIndexOf(CHILD_SUBAGENT_BOUNDARY_INSTRUCTIONS), 0);
 	});
 
+	it("places the structured-output contract after the agent body and after the child boundary", () => {
+		const rewritten = rewriteSubagentPrompt(BASE_PROMPT, {
+			inheritProjectContext: false,
+			inheritGlobalContext: false,
+			inheritSkills: false,
+			structuredOutput: true,
+		});
+		const contractStart = "This subagent step has a strict structured output contract.";
+
+		assert.ok(rewritten.startsWith(CHILD_SUBAGENT_BOUNDARY_INSTRUCTIONS));
+		assert.ok(rewritten.indexOf(contractStart) > rewritten.indexOf("Current working directory: /repo"));
+		assert.ok(rewritten.indexOf("Your final action must be to call the `structured_output` tool") > rewritten.indexOf("Current working directory: /repo"));
+		assert.equal(rewritten.lastIndexOf(contractStart), rewritten.indexOf(contractStart));
+		assert.ok(rewritten.trimEnd().endsWith("the parent will fail this step."));
+	});
+
+	it("appends the structured-output contract without changing the disabled prompt", () => {
+		const options = { inheritProjectContext: false, inheritGlobalContext: false, inheritSkills: false };
+		const rewrittenWithout = rewriteSubagentPrompt(BASE_PROMPT, options);
+		const rewrittenWith = rewriteSubagentPrompt(BASE_PROMPT, { ...options, structuredOutput: true });
+		const structuredBlockText = [
+			"This subagent step has a strict structured output contract.",
+			"Your final action must be to call the `structured_output` tool with JSON matching the provided schema.",
+			"Do not rely on prose-only completion; if you do not call `structured_output`, the parent will fail this step.",
+		].join("\n");
+
+		assert.ok(!rewrittenWithout.includes("This subagent step has a strict structured output contract."));
+		assert.ok(!rewrittenWithout.includes("Your final action must be to call the `structured_output` tool"));
+		assert.ok(rewrittenWithout.endsWith("Current working directory: /repo"));
+		assert.ok(!/\n{4}/.test(rewrittenWithout));
+		assert.equal(rewrittenWithout.slice(CHILD_SUBAGENT_BOUNDARY_INSTRUCTIONS.length, CHILD_SUBAGENT_BOUNDARY_INSTRUCTIONS.length + 2), "\n\n");
+		assert.equal(rewrittenWith, `${rewrittenWithout}\n\n${structuredBlockText}`);
+	});
+
 	it("keeps explicitly injected skill content when inherited skills are stripped", () => {
 		const rewritten = rewriteSubagentPrompt(PROMPT_WITH_EXPLICIT_SKILL, {
 			inheritProjectContext: false,

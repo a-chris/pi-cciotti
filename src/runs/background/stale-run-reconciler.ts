@@ -382,8 +382,19 @@ export function reconcileAsyncRun(asyncDir: string, options: ReconcileAsyncRunOp
 	const existingResultPath = effectiveStatus.sessionId
 		? resultPayloadPathForSessionRun(resultsDir, effectiveStatus.sessionId, runId) ?? (regularFileExists(resultPath) ? resultPath : undefined)
 		: regularFileExists(resultPath) ? resultPath : undefined;
+	const staleAfterMs = options.staleAlivePidMs ?? 24 * 60 * 60 * 1000;
+	const lastUpdate = effectiveStatus.lastUpdate ?? effectiveStatus.startedAt;
+
+	// Pid liveness is this fork's plain probe: there is no pid-namespace or boot-id ownership record here.
+	const runnerLiveness = (pid: number): PidLiveness => checkPidLiveness(pid, options.kill);
 	if (existingResultPath) {
-		const terminalStatus = effectiveStatus.state === "running" || effectiveStatus.state === "queued"
+		// A live runner writes its result before its final status; repairing in that window would replace
+		// its pending exit proof with a placeholder. Only a confirmed-alive pid defers: a result is better
+		// evidence than an unprobeable pid, and a pid from another pid namespace can be alive here as an unrelated
+		// process. A workflow's pid is its host Pi process, which outlives the workflow.
+		const runnerStillFinishing = effectiveStatus.state === "running" && effectiveStatus.mode !== "workflow" && typeof effectiveStatus.pid === "number"
+			&& now - lastUpdate <= staleAfterMs && runnerLiveness(effectiveStatus.pid) === "alive";
+		const terminalStatus = (effectiveStatus.state === "running" || effectiveStatus.state === "queued") && !runnerStillFinishing
 			? terminalStatusFromResult(effectiveStatus, existingResultPath, now)
 			: undefined;
 		if (terminalStatus) {
@@ -425,10 +436,8 @@ export function reconcileAsyncRun(asyncDir: string, options: ReconcileAsyncRunOp
 		}
 	}
 
-	const liveness = checkPidLiveness(effectiveStatus.pid, options.kill);
+	const liveness = runnerLiveness(effectiveStatus.pid);
 	if (liveness !== "dead") {
-		const staleAfterMs = options.staleAlivePidMs ?? 24 * 60 * 60 * 1000;
-		const lastUpdate = effectiveStatus.lastUpdate ?? effectiveStatus.startedAt;
 		if (now - lastUpdate <= staleAfterMs) return { status: status ?? null, repaired: false, resultPath };
 		const message = `Async runner process ${effectiveStatus.pid} still has a live PID, but status has not updated for ${now - lastUpdate}ms. Marked run failed by stale-run reconciliation because PID ownership cannot be verified.`;
 		return writeFailedRepair(asyncDir, effectiveStatus, resultPath, now, message);

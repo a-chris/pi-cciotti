@@ -7,9 +7,9 @@ import type { Static } from "typebox";
 import type { SubagentLaunchParams } from "../../extension/schemas.ts";
 import { discoverAgents, findBlockingAgentDiagnostic, formatUnknownAgentError, resolveAgentName, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryDiagnostic, type AgentScope, type UnknownAgentDiagnosticContext } from "../../agents/agents.ts";
 import { getArtifactsDir, getProjectArtifactPackagingWarning, getProjectSubagentsDir } from "../../shared/artifacts.ts";
-import { writeAtomicJson } from "../../shared/atomic-json.ts";
+import { createAtomicJsonWriter, writeAtomicJson } from "../../shared/atomic-json.ts";
 import { createCapacityResilientJsonWriter } from "../../shared/capacity-resilient-json.ts";
-import { isStorageCapacityError } from "../../shared/file-system-retry.ts";
+import { isRetryableFileSystemError, isStorageCapacityError } from "../../shared/file-system-retry.ts";
 import { resolveEffectiveThinking, toModelInfo, type ModelInfo } from "../../shared/model-info.ts";
 import {
 	beginForegroundChild,
@@ -93,7 +93,7 @@ import { resolveAuthorityDecision } from "../../policy/authority.ts";
 import { handleInspectorAction, INSPECTOR_ACTIONS } from "../../inspectors/actions.ts";
 import { createBuiltinInspectorPlugins } from "../../inspectors/plugins.ts";
 import { previewSimpleWorkflowRun, runWorkflowScript, validateWorkflowScript, WorkflowScriptError, type WorkflowReceiptResumeReference, type WorkflowScriptChildResult, type WorkflowSteerOptions, type WorkflowSteerResult } from "../../workflows/scripted-workflow.ts";
-import { formatIncrementalChildCompletion, incrementalChildCompletionTriggersTurn } from "../background/notify.ts";
+import { formatIncrementalChildCompletion } from "../background/notify.ts";
 import { executeWorkflowHostCommand, resolveWorkflowHostOutputClaimPath, type WorkflowHostCommandParams, type WorkflowHostCommandResult } from "../../workflows/host-command.ts";
 import { buildWorkflowReceipt, readWorkflowReceipt, workflowReceiptPath, resolveWorkflowReceiptResumeEntry, writeWorkflowReceipt, type WorkflowReceipt, type WorkflowReceiptState } from "../../workflows/workflow-receipt.ts";
 import { upsertHostStep, validHostStepNodes } from "../shared/host-step-status.ts";
@@ -2645,9 +2645,28 @@ function writeWorkflowAggregateOutput(outputPath: string | undefined, text: stri
 	}
 }
 
+/**
+ * Runs once as the script starts, never at the end: another run sharing the path may publish its report meanwhile,
+ * and a failing run must not delete it.
+ */
+function removeEarlierWorkflowOutput(outputPath: string | undefined): string | undefined {
+	if (!outputPath) return undefined;
+	try {
+		fs.rmSync(outputPath, { force: true });
+		return undefined;
+	} catch (error) {
+		return `Output file error: ${outputPath}\n${error instanceof Error ? error.message : String(error)}`;
+	}
+}
+
 function appendWorkflowOutputWarning(text: string, warning: string | undefined): string {
 	return warning ? `${text}\n\n${warning}` : text;
 }
+
+// How long an async workflow keeps retrying a status.json write that a file lock blocks.
+const WORKFLOW_STATUS_LOCK_RETRY_WINDOW_MS = 60_000;
+// Deferred retries make one quick attempt per tick instead of blocking the event loop on a lock.
+const writeAtomicJsonWithoutLockWaits = createAtomicJsonWriter({ retryRenameErrors: false });
 
 export function resolveWorkflowChildLocalCwd(input: {
 	workflowCwd: string;
@@ -4192,10 +4211,40 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					deps.refreshResultDelivery?.();
 					return false;
 				};
+				let statusPersistenceDegraded = false;
+				let statusLockedSince: number | undefined;
+				const reportStatusWriteFailure = (error: unknown): void => {
+					const message = `Failed to persist async workflow state ${statusPath}: ${error instanceof Error ? error.message : String(error)}`;
+					console.error(message, error);
+					if (statusPersistenceDegraded) return;
+					statusPersistenceDegraded = true;
+					try {
+						appendWorkflowEvent({ type: "subagent.workflow.status_write_failed", error: message });
+					} catch (eventError) {
+						console.error(`Failed to record degraded status persistence for '${statusPath}':`, eventError);
+					}
+				};
+				// A Windows rename lock can outlast writeAtomicJson's own retries. Keep the newest
+				// status for the writer's 1s retry so a terminal state still lands once the lock
+				// clears, but only for WORKFLOW_STATUS_LOCK_RETRY_WINDOW_MS: a lock that never clears
+				// must not keep the referenced retry timer, and with it the process, alive.
+				const shouldDeferRunWrite = (error: unknown, filePath: string): boolean => {
+					if (isStorageCapacityError(error)) return true;
+					if (filePath !== statusPath || !isRetryableFileSystemError(error)) return false;
+					statusLockedSince ??= Date.now();
+					if (Date.now() - statusLockedSince >= WORKFLOW_STATUS_LOCK_RETRY_WINDOW_MS) return false;
+					if (!statusPersistenceDegraded) reportStatusWriteFailure(error);
+					return true;
+				};
 				const runPersistence = createCapacityResilientJsonWriter({
 					keepAlive: true,
+					shouldDefer: shouldDeferRunWrite,
 					onSuccess: (filePath, payload) => {
-						if (filePath === statusPath) queueActiveRunIndex(payload as AsyncStatus);
+						if (filePath === statusPath) {
+							statusPersistenceDegraded = false;
+							statusLockedSince = undefined;
+							queueActiveRunIndex(payload as AsyncStatus);
+						}
 						if (filePath === resultPath) settleResultPublication?.(true);
 					},
 					onError: (error, filePath) => {
@@ -4205,18 +4254,20 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					write: (filePath, payload) => filePath === resultPath
 						? writeAsyncResultFile(filePath, payload as Record<string, unknown>)
 						: writeAtomicJson(filePath, payload),
+					retryWrite: (filePath, payload) => filePath === resultPath
+						? writeAsyncResultFile(filePath, payload as Record<string, unknown>)
+						: writeAtomicJsonWithoutLockWaits(filePath, payload),
 				});
 				let initialPersistenceComplete = false;
 				let persistClosed = false;
-				let statusPersistenceDegraded = false;
 				// Progress journalling runs from admit, launch, the launch and progress observers,
 				// onTrace and onEmit -- all inside the promises a workflowScript awaits. Those
 				// callers pass tolerateStatusWriteFailure so a transient lock on status.json cannot
-				// mark a finished child failed or abort its still-running siblings. Initial and
-				// terminal writes stay fail-fast on purpose: no child work is at risk by then, and
-				// silently dropping a terminal write would leave status.json and the active-run
-				// index pinned at "running" after the result already says complete.
-				const persist = (options: { tolerateStatusWriteFailure?: boolean } = {}) => {
+				// mark a finished child failed or abort its still-running siblings. The initial
+				// write stays fail-fast so a run without storage never starts. Teardown writes
+				// tolerate failure too: they run in a detached promise, so a throw there would
+				// crash the host. A locked status.json is retried by runPersistence instead.
+				const persist = (options: { tolerateStatusWriteFailure?: boolean } = {}): void => {
 					if (persistClosed) return;
 					const liveJob = deps.state.asyncJobs.get(workflowRunId);
 					if (liveJob && (liveJob.status === "complete" || liveJob.status === "failed") && status.state !== "complete" && status.state !== "failed") return;
@@ -4230,18 +4281,8 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					} else if (options.tolerateStatusWriteFailure) {
 						try {
 							runPersistence.write(statusPath, { ...status });
-							statusPersistenceDegraded = false;
 						} catch (error) {
-							const message = `Failed to persist async workflow state ${statusPath}: ${error instanceof Error ? error.message : String(error)}`;
-							console.error(message, error);
-							if (!statusPersistenceDegraded) {
-								statusPersistenceDegraded = true;
-								try {
-									appendWorkflowEvent({ type: "subagent.workflow.status_write_failed", error: message });
-								} catch (eventError) {
-									console.error(`Failed to record degraded status persistence for '${statusPath}':`, eventError);
-								}
-							}
+							reportStatusWriteFailure(error);
 						}
 					} else {
 						runPersistence.write(statusPath, { ...status });
@@ -4458,7 +4499,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					}
 					// Commit receipts while run status is still nonterminal. Result/index publication
 					// can fail next; teardown must not publish the subsequently computed terminal status.
-					persist();
+					persist({ tolerateStatusWriteFailure: true });
 				};
 				void Promise.resolve().then(async () => {
 					const workflowDeadlineAt = timeout === undefined ? undefined : Date.now() + timeout;
@@ -4585,6 +4626,8 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						persist({ tolerateStatusWriteFailure: true });
 						appendWorkflowEvent({ type: "subagent.workflow.trace", trace });
 					};
+					// A relaunch never deletes: a child of the interrupted run, settled or still finishing when Pi exited, may have saved its report there, and a stale file is better than a lost one.
+					const earlierOutputWarning = removeEarlierWorkflowOutput(workflowAggregateOutputPath);
 					try {
 						const workflow = await runWorkflowScript({
 							script: workflowScript,
@@ -4614,17 +4657,22 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 									outcome: notification.outcome,
 									workflowRunning: notification.workflowRunning,
 								});
-								try {
-									deps.pi.sendMessage(
-										{
-											customType: "subagent-incremental-child-notify",
-											content: formatIncrementalChildCompletion(notification),
-											display: notification.outcome !== "completed",
-										},
-										{ triggerTurn: incrementalChildCompletionTriggersTurn(notification) },
-									);
-								} catch (sendError) {
-									console.error(`Failed to send incremental child completion notification for '${notification.childKey}':`, sendError);
+								// A successful child of a running workflow needs no decision: status and the workflow's final
+								// notice carry it. One model-visible message per child grows the parent's context, and a burst
+								// of them moves the cache breakpoint past the provider's lookback (#3392).
+								if (notification.outcome !== "completed" || !notification.workflowRunning) {
+									try {
+										deps.pi.sendMessage(
+											{
+												customType: "subagent-incremental-child-notify",
+												content: formatIncrementalChildCompletion(notification),
+												display: notification.outcome !== "completed",
+											},
+											{ triggerTurn: true },
+										);
+									} catch (sendError) {
+										console.error(`Failed to send incremental child completion notification for '${notification.childKey}':`, sendError);
+									}
 								}
 								deps.refreshResultDelivery?.();
 							},
@@ -4762,7 +4810,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						}
 						if (!writeWorkflowResult({ id: workflowRunId, runId: workflowRunId, toolCallId, agent: "workflow", mode: "workflow", success: true, state: "complete", summary: resultSummary, output: resultSummary, workflowChildren, results: workflow.children.map((child) => ({ workflowKey: child.key, ...(child.agent ? { agent: child.agent } : {}), ...(child.runId ? { runId: child.runId } : {}), ...(status.steps?.find((step) => step.workflowKey === child.key)?.sessionName ? { sessionName: status.steps?.find((step) => step.workflowKey === child.key)?.sessionName } : {}), ...workflowChildAccountingFields(child), output: child.output, outputState: child.output.trim() || child.structuredOutput !== undefined ? "present" : "absent", structuredOutput: child.structuredOutput, success: child.ok, ...(child.outputReference ? { outputReference: child.outputReference } : {}), ...(child.outputPathMapping ? { outputPathMapping: child.outputPathMapping } : {}), ...(child.stopped ? { stopped: true } : {}), ...(child.interrupted ? { interrupted: true } : {}), ...(child.artifactPaths[0] ? { artifactPaths: { outputPath: child.artifactPaths[0] } } : {}) })), workflow: status.workflow, ...(workflowReceipt ? { workflowReceipt } : {}), asyncDir, cwd: workflowCwd, sessionId: currentSessionId, completionOwnerId, timestamp: Date.now(), durationMs: Date.now() - startedAt })) return;
 						if (pendingResultPublication && !await pendingResultPublication) return;
-						persist();
+						persist({ tolerateStatusWriteFailure: true });
 						deps.refreshResultDelivery?.();
 						persistClosed = true;
 						appendWorkflowEvent({ type: "subagent.workflow.completed", state: status.state, ...(workflowArgsDigest ? { argsDigest: workflowArgsDigest } : {}), ...(status.error ? { error: status.error } : {}) });
@@ -4797,7 +4845,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						const terminalSummary = `${status.state === "complete"
 							? "Workflow completed after detached child finished."
 							: status.error ?? (pauseForDetached ? "Workflow paused." : "Workflow failed.")}${workflowOutputPathMappingSummary(partial.children)}${finalPreflightWarnings.length ? ` ${finalPreflightWarnings.join(" ")}` : ""}`;
-						const outputWarning = writeWorkflowAggregateOutput(workflowAggregateOutputPath, terminalSummary, producedChildOutputPaths);
+						// Only completion writes the declared file, so its existence never reads as a delivered report.
+						const outputWarning = status.state === "complete"
+							? writeWorkflowAggregateOutput(workflowAggregateOutputPath, terminalSummary, producedChildOutputPaths)
+							: earlierOutputWarning;
 						const resultSummary = appendWorkflowOutputWarning(terminalSummary, outputWarning);
 						const receiptState: WorkflowReceiptState = status.state === "complete" ? "complete" : status.state === "paused" ? "paused" : status.state === "stopped" ? "stopped" : "failed";
 						const terminalOutcome = workflowFailureTerminalOutcome(error, partial.children);
@@ -4812,7 +4863,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						}
 						if (!writeWorkflowResult({ id: workflowRunId, runId: workflowRunId, toolCallId, agent: "workflow", mode: "workflow", success: status.state === "complete", state: status.state, summary: resultSummary, error: status.state === "complete" ? undefined : status.error, stopped: status.stopped, activityState: status.activityState, workflowChildren, ...(terminalOutcome ? { terminalOutcome } : {}), results: partial.children.map((child) => ({ workflowKey: child.key, ...(child.agent ? { agent: child.agent } : {}), ...(child.runId ? { runId: child.runId } : {}), ...(status.steps?.find((step) => step.workflowKey === child.key)?.sessionName ? { sessionName: status.steps?.find((step) => step.workflowKey === child.key)?.sessionName } : {}), ...workflowChildAccountingFields(child), output: child.output, outputState: child.output.trim() || child.structuredOutput !== undefined ? "present" : "absent", structuredOutput: child.structuredOutput, success: child.ok, ...(child.outputReference ? { outputReference: child.outputReference } : {}), ...(child.terminalOutcome ? { terminalOutcome: child.terminalOutcome } : {}), ...(child.outputPathMapping ? { outputPathMapping: child.outputPathMapping } : {}), ...(child.stopped ? { stopped: true } : {}), ...(child.interrupted ? { interrupted: true } : {}), ...(child.detached && status.state !== "complete" ? { detached: true } : {}), ...(child.artifactPaths[0] ? { artifactPaths: { outputPath: child.artifactPaths[0] } } : {}) })), workflow: status.workflow, ...(workflowReceipt ? { workflowReceipt } : {}), asyncDir, cwd: workflowCwd, sessionId: currentSessionId, completionOwnerId, timestamp: Date.now(), durationMs: Date.now() - startedAt })) return;
 						if (pendingResultPublication && !await pendingResultPublication) return;
-						persist();
+						persist({ tolerateStatusWriteFailure: true });
 						deps.refreshResultDelivery?.();
 						persistClosed = true;
 						appendWorkflowEvent({ type: "subagent.workflow.completed", state: status.state, ...(workflowArgsDigest ? { argsDigest: workflowArgsDigest } : {}), ...(terminalOutcome ? { terminalOutcome } : {}), ...(status.error ? { error: status.error } : {}), ...(status.activityState ? { activityState: status.activityState } : {}) });
@@ -4874,6 +4925,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				const liveWorkflowChildren = workflowChildSummary({ parentToolCallId: _id, workflowRunId: foregroundWorkflowRunId, workflowState: "running", inventoryComplete: false, trace: liveWorkflow.trace, progress: childProgress });
 				onUpdate?.(workflowProgressUpdate(foregroundWorkflowRunId, chatProgress, liveWorkflow, liveWorkflowChildren, workflowPreflight));
 			};
+			const earlierOutputWarning = removeEarlierWorkflowOutput(workflowAggregateOutputPath);
 			try {
 				const workflow = await runWorkflowScript({
 					script: requestParams.workflowScript,
@@ -5028,8 +5080,8 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				const outputMappings = workflowOutputPathMappingSummary(partial.children).trim();
 				if (outputMappings) sections.push(outputMappings);
 				const workflowText = sections.join("\n\n");
-				const outputWarning = writeWorkflowAggregateOutput(workflowAggregateOutputPath, workflowText, producedChildOutputPaths);
-				const displayText = appendWorkflowOutputWarning(workflowText, outputWarning);
+				// A failed workflow's text never goes to the declared output file; only a completed workflow writes it.
+				const displayText = appendWorkflowOutputWarning(workflowText, earlierOutputWarning);
 				const workflowChildren = workflowChildSummary({ parentToolCallId: _id, workflowRunId: foregroundWorkflowRunId, workflowState: "failed", inventoryComplete: true, trace: partial.trace, children: partial.children });
 				const terminalOutcome = workflowFailureTerminalOutcome(error, partial.children);
 				const receipt = terminalWorkflowReceipt(foregroundWorkflowRunId, "failed", partial.children, workflowChildren, terminalOutcome, [...workflowHostSteps.values()], workflowResource?.provenance, workflowArgsDigest);
@@ -5271,7 +5323,8 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				const hasDirectoryTarget = Boolean(paramsWithResolvedCwd.dir);
 				const targetLabel = action === "debug.run" ? "Debug run" : formatStatusTargetLabel(paramsWithResolvedCwd, targetRunId);
 				const withBudget = (result: AgentToolResult<Details>) => {
-					const budgeted = withSpawnBudgetStatus(result, deps.state, deps.config, deps.state.currentSessionId);
+					// An error is not a status payload.
+					const budgeted = result.isError ? result : withSpawnBudgetStatus(result, deps.state, deps.config, deps.state.currentSessionId);
 					return {
 						...budgeted,
 						content: budgeted.content.map((item, index) => index === 0 && item.type === "text"

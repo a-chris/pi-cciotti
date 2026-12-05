@@ -806,6 +806,17 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		});
 	});
 
+	it("does not decorate a missed status lookup with budget or capacity lines", async () => {
+		const executor = makeExecutor([makeAgent("echo")], { maxSubagentSpawnsPerSession: 4 }, false, { sessionId: "session-123", count: 3, configuredLimit: 4, granted: 1, grantHistory: [] });
+
+		const missed = await executor.execute("status-missed", { action: "status", id: "no-such-run" }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
+
+		assert.equal(missed.isError, true);
+		assert.match(missed.content[0]?.text ?? "", /Async run not found for 'no-such-run'\. No run matches that id or prefix\./);
+		// An error is not a status payload: budget and capacity lines were appended to it before.
+		assert.doesNotMatch(missed.content[0]?.text ?? "", /Spawn budget|Active async capacity/);
+	});
+
 	it("applies bounded root-interactive spawn-budget grants", async () => {
 		mockPi.onCall({ output: "continued after grant" });
 		const spawnState = { sessionId: "session-123", count: 1 };
@@ -2524,6 +2535,8 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 			assert.equal(args[args.indexOf("--session") + 1], sessionFile);
 		}
 		assert.match(readAllCallArgs(true)[1]?.at(-1) ?? "", /Continue from the current files and transcript/);
+		// Abort-recovery state stays off the child result: the object reaches tool details, which must stay plain JSON.
+		assert.deepEqual(Reflect.ownKeys(result).filter((key) => typeof key === "symbol"), []);
 	});
 
 	it("does not recover a compaction abort without a retained session", async () => {
@@ -3149,6 +3162,39 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 			assert.match(instruction, /runtime will persist it to exactly this path:/);
 			assert.doesNotMatch(instruction, /Write your findings to exactly this path/);
 		}
+	});
+
+	it("tells a read-only role child to return its artifact even when it has bash, and saves the reply", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
+		const tools = ["read", "grep", "bash"];
+		const outputPath = path.join(tempDir, "read-only-role.md");
+		const executor = makeExecutor([
+			makeAgent("analyst", { tools, acceptanceRole: "read-only" }),
+			makeAgent("builder", { tools, acceptanceRole: "writer" }),
+		]);
+
+		mockPi.onCall({ output: "read-only role analysis" });
+		const readOnly = await executor.execute(
+			"single-read-only-role-output",
+			{ agent: "analyst", task: "Write a short design note", output: outputPath, acceptance: false },
+			new AbortController().signal,
+			undefined,
+			makeMinimalCtx(tempDir),
+		);
+		const readOnlyTask = readCallArgs().at(-1) ?? "";
+		assert.equal(readOnly.isError, undefined);
+		assert.equal(fs.readFileSync(outputPath, "utf-8"), "read-only role analysis");
+		assert.match(readOnlyTask, /Return the complete artifact in your final response\./);
+		assert.doesNotMatch(readOnlyTask, /Write your findings to exactly this path/);
+
+		mockPi.onCall({ output: "writer note" });
+		await executor.execute(
+			"single-writer-role-output",
+			{ agent: "builder", task: "Write a short design note", output: path.join(tempDir, "writer-role.md"), acceptance: false },
+			new AbortController().signal,
+			undefined,
+			makeMinimalCtx(tempDir),
+		);
+		assert.match(readCallArgs().at(-1) ?? "", /Write your findings to exactly this path:/);
 	});
 
 	it("treats string false as disabled output in foreground single runs", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {

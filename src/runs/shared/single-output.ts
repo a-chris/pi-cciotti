@@ -1,8 +1,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Message } from "@earendil-works/pi-ai";
-import type { OutputMode, SavedOutputReference } from "../../shared/types.ts";
+import type { AcceptanceRole, OutputMode, SavedOutputReference } from "../../shared/types.ts";
 import { hasMutationToolCapability } from "./completion-guard.ts";
+
 
 export interface SingleOutputSnapshot {
 	exists: boolean;
@@ -90,10 +91,11 @@ export function resolveSingleOutputPath(
 interface OutputInstructionCapabilities {
 	tools?: string[];
 	mcpDirectTools?: string[];
+	acceptanceRole?: AcceptanceRole;
 }
 
 function formatOutputPathInstruction(outputPath: string, capabilities?: OutputInstructionCapabilities): string {
-	const delivery = !capabilities || hasMutationToolCapability(capabilities.tools, capabilities.mcpDirectTools)
+	const delivery = !capabilities || (capabilities.acceptanceRole !== "read-only" && hasMutationToolCapability(capabilities.tools, capabilities.mcpDirectTools))
 		? `Write your findings to exactly this path: ${outputPath}`
 		: [
 			"Return the complete artifact in your final response.",

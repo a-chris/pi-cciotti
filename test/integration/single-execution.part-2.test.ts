@@ -2154,7 +2154,10 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 
 	it("treats agent_settled as a clean terminal watermark", async () => {
 		const nonTerminalMessage = events.assistantMessage("settled without a terminal assistant stop") as { message: { stopReason: string } };
-		nonTerminalMessage.message.stopReason = "length";
+		// Any stop reason other than "stop" proves the watermark ends the wait. A
+		// "length" stop is its own contract now — the reply was cut at the model's
+		// output limit and fails the run — so this uses an inert provider state.
+		nonTerminalMessage.message.stopReason = "deferred";
 		mockPi.onCall({ jsonl: [nonTerminalMessage, { type: "agent_settled" }], keepAliveAfterFinalMessageMs: 5000 });
 		const startedAt = Date.now();
 		const result = await runSync(tempDir, makeAgentConfigs(["echo"]), "echo", "Wait until settled", { acceptance: false });

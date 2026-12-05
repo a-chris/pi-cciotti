@@ -54,6 +54,7 @@ import { resolveSkillsWithFallback } from "../../agents/skills.ts";
 import { effectiveToolTimeoutMs, formatToolTimeoutMessage, resolveToolTimeoutMs, toolTimeoutCallKey, toolTimeoutFromEnv } from "../shared/tool-timeout.ts";
 import { completionGuardEnabled, evaluateCompletionMutationGuard, hasMutationToolCapability, validateImplementationToolContract } from "../shared/completion-guard.ts";
 import { planCompletionEvidence } from "../shared/completion-evidence.ts";
+import { truncatedReplyError } from "../../shared/truncated-reply.ts";
 import { preflightLaunchCwd } from "../shared/launch-cwd.ts";
 import { createJsonlWriter } from "../../shared/jsonl-writer.ts";
 import { createOrcaProgressTab, type OrcaProgressTab } from "../shared/orca-progress-tabs.ts";
@@ -1341,6 +1342,13 @@ async function runSingleAttempt(
 			writeStructuredOutputArtifacts(options.structuredOutput, structured.value, acceptanceMode ? structured.acceptanceReport : undefined);
 			validatedStructuredOutput = true;
 		}
+	}
+	const truncatedReply = result.exitCode === 0 && !result.error
+		? truncatedReplyError(result.messages, { structuredOutputCaptured: validatedStructuredOutput })
+		: undefined;
+	if (truncatedReply) {
+		result.exitCode = 1;
+		result.error = truncatedReply;
 	}
 	if (result.exitCode === 0 && !result.error) {
 		const messages = result.messages ?? [];

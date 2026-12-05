@@ -157,7 +157,7 @@ async function waitForMockPiRuntime(mockPi: MockPi, index: number, timeoutMs = 3
 	}
 }
 
-function mockAssistantMessage(text: string, stopReason: "stop" | "tool_use" = "stop") {
+function mockAssistantMessage(text: string, stopReason: "stop" | "tool_use" | "length" = "stop") {
 	return {
 		type: "message_end",
 		message: {

@@ -1,0 +1,46 @@
+---
+name: backport-upstream-commit-to-fork
+description: "Port a commit or a batch of commits from nicobailon/pi-subagents into the a-chris/pi-cciotti fork, judged against VISION.md first. Use when asked to \"backport this commit from the original repo\", to port a sha like 45a76cdb or 1c63afe5, to \"review the latest N upstream commits\" and pick which are worth posting, to continue a tier of upstream fixes, or when an upstream fix must be reproduced here by behaviour instead of by cherry-picking the diff."
+metadata:
+  audience: maintainers
+  ships-with-package: "false"
+---
+## When to Use
+Use when a commit exists in upstream (nicobailon/pi-subagents) and its behaviour is wanted on this fork, or when asked which upstream commits are worth posting. Not for writing new features, not for rebasing fork branches together, and not for upstream changes whose premise (a subsystem, a helper, a type) does not exist here.
+Batches: when asked to review many commits, the deliverable is a triage list (accept / adapt / refuse with a reason), then a narrow set of ports — not all of them.
+
+## Procedure
+1. Read VISION.md first, before choosing anything. It is the acceptance policy: a candidate must give one operator leverage with the same or better control, visibility, or evidence, and must not add a second path to an existing outcome, hot-path cost without proof, a new subsystem, or model-facing surface. Record the fit verdict per candidate; refusing with a reason is a result, not a failure.
+2. Read AGENTS.md for the fork's test commands. Then refresh BOTH remotes: `git fetch origin --quiet && git fetch upstream --quiet`. origin moves while you work: a prerequisite you are about to port may already have landed on main (a project-override layering fix landed in #43 mid-session, making a ported commit redundant).
+3. Triage the candidates against this fork's real tree before reading diffs: for each sha, count changed files that exist in `git ls-tree -r --name-only origin/main`; a commit whose files mostly do not exist is out of scope. Then confirm it is not already here: compare subjects against `git log --format=%s origin/main`, and grep for the identifier it fixes.
+4. Find whether the commit has a premise that never landed here: `git log --oneline -S "<symbol it introduces>" upstream/main -- <file>` names the commit that added the dependency. If a prerequisite is missing (layering, a type, a helper), either port it as its own commit first or refuse the port — a message fix whose layering does not exist reports a file that may not hold the value.
+5. Work in a separate worktree with a symlinked node_modules so the operator's in-progress branch is untouched: `git worktree add ../<name> -b <branch> origin/main && ln -s <repo>/node_modules ../<name>/node_modules`. One commit per invariant; squash any later self-correction into the commit it fixes (`git rebase -i` with `fixup`).
+6. Port with `git cherry-pick -n <sha>`, then resolve. Classify every conflict as applies / adapts / does-not-apply before writing code. Expect misaligned hunks: a three-way merge often aligns upstream's context onto a *different* block in our file, so take ours where the semantics already exist elsewhere in the file and apply the real change at its true location.
+7. Always `git checkout --ours CHANGELOG.md` and write a bullet in the fork's own voice; never take upstream's changelog hunk. Same for docs: take ours, then add only the sentence that states the new contract. If a change introduces a contract this fork's docs never described (an output-file lifecycle), add that paragraph — an undocumented contract is a VISION miss.
+8. After every pick, run `npm run typecheck`. A cherry-pick's 3-way merge sweeps in upstream context: one pick silently carried a whole `formatWorkflowResultText` helper that does not compile here and had no callers — delete the swept-in code and say so in the commit body.
+9. Verify every port by reverting only its source change in place (`cp` the file to /tmp, patch the one line back, run the focused test, restore) and confirm the new test fails. Do not claim a test pins the fix without this. Watch for two false signals: a naive `String.replace` that leaves an extra paren fails as a syntax error, not a behaviour; and a test that gates on `noStagedFiles` fails during a cherry-pick because the index is dirty — check what failed before believing it.
+10. Add or adapt a test where the fix has no coverage here. Upstream's test may live in a file this fork deleted (a fan-out test file), so put an equivalent regression test where the fork's executor-level tests live. When a port replaces a behaviour, flip the old assertion and delete the now-redundant helper and its tests; do not keep assertions that preserve removed behaviour.
+11. Dispatch the reviewer subagent per commit or per small batch with a self-contained task: base sha, upstream sha, what was ported, the adaptation decisions already taken (and marked as not-findings), the seams to attack, and the exact focused test commands. That last part matters: a reviewer without runnable commands reports 'could not verify' and the supervisor must run them.
+12. Run the full proof once at the end: `npm run typecheck`, `npm run test:all`, and the real-runtime shape test. Reproduce any remaining failure on a pristine base worktree (`git worktree add --detach /tmp/base <sha>` plus a node_modules symlink) before calling it pre-existing, and state the method.
+13. Rebase onto the latest origin/main before pushing, re-run typecheck and the focused tests after the rebase, and re-verify the squash actually kept every hunk (a fixup silently dropped a helper removal and typecheck caught it). Then push with `--force-with-lease` on your own branch, confirm `gh repo view --json nameWithOwner -q .nameWithOwner` prints a-chris/pi-cciotti, and open the PR with one body section per commit: what it does in practice, not what the diff says.
+14. After any rebase, update the PR body: commit hashes in it are now stale. `gh pr edit <n> --repo a-chris/pi-cciotti --body-file <path>`, then confirm with `gh pr view <n> --json commits` that each cited sha exists.
+
+## Pitfalls
+- Reading VISION.md after the port is too late. The Tier-1 batch felt fine commit by commit and still violated 'scope must earn size' as a PR: ten unrelated invariants in one review.
+- The fork has no herdr/placement, intercom, watchdog, dynamic fan-out, guided self-teaching tool, subagent-options, PausableTimer, ScheduleOrigin, or pid-namespace/boot-id ownership record. Hunks that reference them are does-not-apply, and so are the halves of upstream tests that pin that behaviour — drop them rather than faking the machinery.
+- A bug can exist here in a different shape, which changes the fix. Upstream's 'unreadable status reads as finished' is, here, a catch that marks the job failed; porting their code would not fix our case. Read our code path, not theirs, before deciding.
+- Some upstream fixes are already satisfied here because our mechanism differs: the tools-allowlist declared-tool hook does not exist (our diagnostic is an agent_start check), and extension errors are only written to stderr rather than failing a child. Check the mechanism before porting its fix.
+- Deleting a file at a path the operator named (`output`) is the one destructive act a backport can introduce. Keep it only with parity and a documented contract, and flag it for the owner.
+- Cherry-picking an upstream test file that this fork deleted recreates it as untracked cruft. Verify with `git cat-file -e origin/main:<path>` and delete rather than adding it back.
+- A CHANGELOG bullet in this repo runs long by convention (median ~217 chars, existing max ~2736). Match the file, not a terse ideal, but each bullet is maintenance surface that must stay true — keep it to what changed and why it mattered.
+- Delegating the whole port to a subagent without the does-not-apply list makes it rediscover the same dead ends. If you delegate, hand over the classification you already did.
+- The reviewer will re-flag deliberate decisions (a dropped test half, a fork-voiced changelog) unless the task text says they are not findings.
+
+## Verification
+1. Every ported commit has a test that fails without its source change, proven by reverting only that change in place.
+2. `npm run typecheck` is clean after each pick and again after the rebase and any squash.
+3. `npm run test:all` runs once at the end; every remaining failure is reproduced identically on a pristine worktree of the new base.
+4. The real-runtime shape test runs and does not skip: `node --experimental-strip-types --import ./test/support/isolated-temp-root.mjs --test test/unit/declaration-pinning-session-manager-shape.test.ts`.
+5. `git log --oneline origin/main..HEAD` shows one commit per invariant, with no commit whose subject is a correction of another in the same branch.
+6. `gh pr view <n> --repo a-chris/pi-cciotti --json baseRefName,headRefName,state` reports base main, head your branch, state OPEN, and the body's cited shas match `gh pr view <n> --json commits`.
+7. Report the VISION verdict for each commit (fits / fits with caveat / refused) plus the packaging judgement, so the owner can split or accept the batch knowingly.

@@ -82,10 +82,11 @@ describe("single sync execution", { skip: !available ? "pi packages not availabl
 		assert.equal(updates.length, count, "no trailing timer after settlement");
 	});
 
-	it("emits successful async workflow child settlements without provider turns", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
+	it("keeps successful children of a running async workflow out of the parent's context and wakes it for a failed one", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		mockPi.onCall({ matchArgIncludes: "Child A", output: "A done" });
 		mockPi.onCall({ matchArgIncludes: "Child B", output: "B done" });
-		const sent: Array<{ message: { customType?: string; content?: string }; options?: { triggerTurn?: boolean } }> = [];
+		mockPi.onCall({ matchArgIncludes: "Child C", createError: "launch failed" });
+		const sent: Array<{ message: { customType?: string; content?: string; details?: unknown }; options?: { triggerTurn?: boolean } }> = [];
 		const sendMessage = (message: unknown, options?: unknown) => {
 			sent.push({
 				message: message as { customType?: string; content?: string },
@@ -95,19 +96,18 @@ describe("single sync execution", { skip: !available ? "pi packages not availabl
 		const executor = makeExecutor([makeAgent("echo")], {}, false, undefined, new Map(), undefined, createEventBus(), undefined, undefined, sendMessage);
 		const launch = await executor.execute("workflow-child-wakes", {
 			async: true,
-			workflowScript: `return await runs.all([{ key: "a", agent: "echo", task: "Child A" }, { key: "b", agent: "echo", task: "Child B" }]);`,
+			workflowScript: `await runs.all([{ key: "a", agent: "echo", task: "Child A" }, { key: "b", agent: "echo", task: "Child B" }]); return await runs.run("c", { agent: "echo", task: "Child C" });`,
 		}, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
 		assert.equal(launch.isError, undefined, launch.content[0]?.text ?? "workflow launch failed");
 
 		const childMessages = () => sent.filter(({ message }) => message.customType === "subagent-incremental-child-notify");
-		for (let attempt = 0; attempt < 250 && childMessages().length < 2; attempt++) {
+		for (let attempt = 0; attempt < 250 && !childMessages().some(({ message }) => message.content?.includes("**c**")); attempt++) {
 			await new Promise((resolve) => setTimeout(resolve, 20));
 		}
-		assert.deepEqual(
-			childMessages().map(({ message }) => message.content?.split("\n", 1)[0]).sort(),
-			["Workflow child completed: **a**", "Workflow child completed: **b**"],
-		);
-		assert.ok(childMessages().every(({ options }) => options?.triggerTurn === false));
+		// a and b settled before c launched, so any notice of theirs would already be here.
+		assert.deepEqual(childMessages().map(({ message }) => message.content?.split("\n", 1)[0]), ["Workflow child failed: **c**"]);
+		assert.equal(childMessages()[0]!.options?.triggerTurn, true);
+		assert.match(childMessages()[0]!.message.content ?? "", /Status: workflow still running/);
 	});
 
 	it("spawns agent and captures output", async () => {
@@ -2760,7 +2760,6 @@ describe("single sync execution", { skip: !available ? "pi packages not availabl
 		assert.equal(persisted.results?.[0]?.outputReference, savedReport);
 		assert.equal(persisted.results?.[0]?.output, "review report");
 		assert.match(persisted.summary ?? "", new RegExp(escapeRegExp(expectedMapping)));
-		assert.match(fs.readFileSync(workflowOutput, "utf-8"), new RegExp(escapeRegExp(expectedMapping)));
 		assert.equal(fs.readFileSync(savedReport, "utf-8"), "review report");
 
 		fs.rmSync(started.details.asyncDir, { recursive: true, force: true });
@@ -3157,7 +3156,7 @@ describe("single sync execution", { skip: !available ? "pi packages not availabl
 		assert.deepEqual(result.details.results, []);
 	});
 
-	it("replaces stale workflow output when a child claims its path but writes no report", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
+	it("removes stale workflow output when a child claims its path but writes no report", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		const sharedOutput = path.join(tempDir, "failed-review.md");
 		fs.writeFileSync(sharedOutput, "stale workflow output", "utf-8");
 		mockPi.onCall({ exitCode: 1, stderr: "review child failed before writing output" });
@@ -3186,9 +3185,42 @@ describe("single sync execution", { skip: !available ? "pi packages not availabl
 
 		assert.equal(result.isError, true);
 		assert.match(result.content[0]?.text ?? "", /review child failed before writing output/);
-		const workflowOutput = fs.readFileSync(sharedOutput, "utf-8");
-		assert.match(workflowOutput, /Workflow failed:.*review child failed before writing output/s);
-		assert.doesNotMatch(workflowOutput, /stale workflow output/);
+		assert.equal(fs.existsSync(sharedOutput), false);
+	});
+
+	it("keeps a report another writer puts at the output path while a workflow runs and then fails", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
+		const sharedOutput = path.join(tempDir, "shared-report.md");
+		mockPi.onCall({ exitCode: 1, stderr: "child failed", writeFiles: [{ path: sharedOutput, content: "newer run's report" }] });
+		const result = await makeExecutor([makeAgent("echo")]).execute(
+			"scripted-workflow-shared-output-race",
+			{ async: false, output: sharedOutput, workflowScript: `const child = await runs.run("work", { agent: "echo", task: "Work" }); if (!child.ok) throw new Error(child.error); return child;` },
+			new AbortController().signal,
+			undefined,
+			makeMinimalCtx(tempDir),
+		);
+		assert.equal(result.isError, true);
+		assert.equal(fs.readFileSync(sharedOutput, "utf-8"), "newer run's report");
+	});
+
+	it("leaves a failed workflow's declared output file unwritten in foreground and async runs", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
+		const executor = makeExecutor([makeAgent("echo")]);
+		const workflowScript = `throw new Error("review step failed");`;
+		const foregroundOutput = path.join(tempDir, "foreground-review.md");
+		const foreground = await executor.execute("scripted-workflow-failed-output", { async: false, output: foregroundOutput, workflowScript }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
+		assert.equal(foreground.isError, true);
+		assert.match(foreground.content[0]?.text ?? "", /review step failed/);
+		assert.equal(fs.existsSync(foregroundOutput), false);
+
+		const asyncOutput = path.join(tempDir, "async-review.md");
+		const started = await executor.execute("scripted-workflow-failed-async-output", { async: true, output: asyncOutput, workflowScript }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
+		const resultPath = path.join(DIRS.results, `${started.details.asyncId}.json`);
+		for (let attempt = 0; attempt < 300 && !fs.existsSync(resultPath); attempt++) await new Promise((resolve) => setTimeout(resolve, 20));
+		const payload = JSON.parse(fs.readFileSync(resultPath, "utf-8")) as { success?: boolean; summary?: string };
+		assert.equal(payload.success, false);
+		assert.match(payload.summary ?? "", /review step failed/);
+		assert.equal(fs.existsSync(asyncOutput), false);
+		fs.rmSync(started.details.asyncDir!, { recursive: true, force: true });
+		fs.rmSync(resultPath, { force: true });
 	});
 
 	it("rejects sequential workflow child output collisions before launch", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {

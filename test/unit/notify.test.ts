@@ -13,7 +13,6 @@ import registerSubagentNotify, {
 	parseSubagentNotifyContent,
 	type RegisterSubagentNotifyOptions,
 	type SubagentNotifyDetails,
-	incrementalChildCompletionTriggersTurn,
 } from "../../src/runs/background/notify.ts";
 import { SUBAGENT_ASYNC_COMPLETE_EVENT, SUBAGENT_FOREGROUND_COMPLETE_EVENT } from "../../src/shared/types.ts";
 import { createResultDeliveryOwnership } from "../../src/runs/background/result-delivery-ownership.ts";
@@ -873,28 +872,5 @@ describe("completion formatting helpers", () => {
 		assert.match(details.resultPreview, /Structured output:/);
 		assert.match(details.resultPreview, /"ok": true/);
 		assert.match(formatSingleCompletion(details), /"ok": true/);
-	});
-});
-
-describe("incremental child completion turn policy", () => {
-	it("wakes once for an actionable child failure but not an ordinary running success", () => {
-		const triggerTurns: boolean[] = [];
-		const pi = {
-			sendMessage(_message: unknown, options: unknown) {
-				if ((options as { triggerTurn?: boolean }).triggerTurn === true) triggerTurns.push(true);
-			},
-		};
-		for (const notification of [
-			{ workflowRunId: "workflow-1", childKey: "ready", outcome: "completed" as const, workflowRunning: true },
-			{ workflowRunId: "workflow-1", childKey: "broken", outcome: "failed" as const, workflowRunning: true },
-		]) {
-			pi.sendMessage(notification, { triggerTurn: incrementalChildCompletionTriggersTurn(notification) });
-		}
-		assert.equal(triggerTurns.length, 1, "only the actionable child failure should trigger a provider turn");
-	});
-
-	it("keeps a terminal child settlement as the workflow barrier", () => {
-		const terminal = { workflowRunId: "workflow-2", childKey: "last", outcome: "completed" as const, workflowRunning: false };
-		assert.equal(incrementalChildCompletionTriggersTurn(terminal), true);
 	});
 });

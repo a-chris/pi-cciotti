@@ -314,13 +314,6 @@ export function formatSingleCompletion(details: SubagentNotifyDetails): string {
 		.join("\n");
 }
 
-export function incrementalChildCompletionTriggersTurn(
-	child: Pick<IncrementalChildCompletion, "outcome" | "workflowRunning">,
-): boolean {
-	if (child.workflowRunning && child.outcome === "completed") return false;
-	return true;
-}
-
 export function formatIncrementalChildCompletion(child: IncrementalChildCompletion): string {
 	const statusText = child.outcome === "completed" ? "completed"
 		: child.outcome === "failed" ? "failed"

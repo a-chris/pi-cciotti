@@ -21,6 +21,16 @@ If it prints `nicobailon/pi-subagents`, do not continue: run `gh repo set-defaul
 
 When creating a PR: branch from `origin/main`, push to `origin`, and let `gh pr create` target the fork (or pass `--repo a-chris/pi-cciotti` explicitly).
 
+## Skills
+
+`skills/` holds the skills this package ships, declared by `pi.skills` and published through `package.json` `files`. They are described here so a contributor can find them, and they load for anyone running Pi in this checkout.
+
+- `pi-cciotti` — delegation guidance for the tools this extension provides.
+- `council-mode` — the bounded advisor-council workflow (`/council`).
+- `backport-upstream-commit-to-fork` — port a commit or a batch from `upstream` by behaviour: VISION.md gate first, fetch both remotes, triage against this fork's real tree, per-commit verification, delivery through `origin`.
+
+Read one before doing that kind of work, or ask Pi for `/skill:<name>`.
+
 ## Running tests
 
 Run the minimum number of test files needed to cover your changes. Do not run the full suite during development.

@@ -28,3 +28,18 @@ export function opencodeSessionHeaders(
 	if (model.provider !== "opencode" && model.provider !== "opencode-go" && !matchesOpenCodeHost(model.baseUrl)) return undefined;
 	return { "x-opencode-session": sessionId, "x-opencode-client": "pi" };
 }
+
+/**
+ * Detached-call header merge: routing headers first, caller headers on top, and
+ * `undefined` when there is nothing to send so non-OpenCode requests stay
+ * byte-identical to the plain call.
+ */
+export function withOpencodeSessionHeaders(
+	model: Pick<Model<Api>, "provider" | "baseUrl">,
+	sessionId: string | undefined,
+	headers: ProviderHeaders | undefined,
+): ProviderHeaders | undefined {
+	const sessionHeaders = opencodeSessionHeaders(model, sessionId);
+	if (!sessionHeaders && !headers) return undefined;
+	return { ...(sessionHeaders ?? {}), ...(headers ?? {}) };
+}

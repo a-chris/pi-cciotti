@@ -7,6 +7,7 @@ import { completeSimple } from "@earendil-works/pi-ai/compat";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveModelCandidate } from "../runs/shared/model-resolution.ts";
 import { splitKnownThinkingSuffix, toModelInfo } from "./model-info.ts";
+import { withOpencodeSessionHeaders } from "./opencode-session-headers.ts";
 import type { ForkContextConfig } from "./types.ts";
 
 const MAX_INHERITED_SESSION_BYTES = 64 * 1024;
@@ -406,6 +407,8 @@ export async function createPrunedForkSessionWriter(
 	ctx: ExtensionContext,
 	config: ForkContextConfig | undefined,
 	signal?: AbortSignal,
+	/** Test seam; defaults to pi-ai's `completeSimple`. */
+	complete: typeof completeSimple = completeSimple,
 ): Promise<(sessionFile: string) => Promise<void>> {
 	if (config?.mode !== "pruned") return async () => {};
 	if (!config.model?.trim()) throw new Error("Pruned fork context requires config.forkContext.model.");
@@ -423,12 +426,14 @@ export async function createPrunedForkSessionWriter(
 	let sharedSummary: Promise<string> | undefined;
 	const summarize: SummaryFunction = async (payload) => {
 		sharedSummary ??= (async () => {
-			const response = await completeSimple(model, {
+			const response = await complete(model, {
 				systemPrompt: SYSTEM_PROMPT,
 				messages: [{ role: "user", content: [{ type: "text", text: payload }], timestamp: Date.now() }],
 			}, {
 				apiKey: auth.apiKey,
-				headers: auth.headers,
+				// Detached request: pi's session path is bypassed, so OpenCode's
+				// required routing header has to be attached here.
+				headers: withOpencodeSessionHeaders(model, ctx.sessionManager.getSessionId(), auth.headers),
 				env: auth.env,
 				maxTokens: Math.min(MAX_SUMMARY_TOKENS, typeof model.maxTokens === "number" && model.maxTokens > 0 ? model.maxTokens : MAX_SUMMARY_TOKENS),
 				signal,

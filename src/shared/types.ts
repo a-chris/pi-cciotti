@@ -2304,7 +2304,7 @@ export interface ForkContextConfig {
 export interface SummaryContextConfig {
 	/** Model that generates the role-directed context brief; defaults to the parent's own model. */
 	model?: string;
-	/** Maximum characters of the generated brief; defaults to 4096. */
+	/** Advisory characters for the generated brief; defaults to 16000. Exceeding it never discards a brief. */
 	maxBriefChars?: number;
 	/** Maximum session-history characters fed to the brief generator; defaults to 100000. */
 	maxInputChars?: number;

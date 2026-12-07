@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
-import { collectSessionPreview, parseBriefResponse, parseSessionEntries, wrapPrequelTask, wrapSummaryTask } from "../../src/shared/context-brief.ts";
+import { DEFAULT_BRIEF_INSTRUCTION, briefMaxTokens, briefSystemPrompt, collectSessionPreview, parseBriefResponse, parseSessionEntries, wrapPrequelTask, wrapSummaryTask } from "../../src/shared/context-brief.ts";
 import { resolveSubagentContext, resolveSubagentLaunchContext } from "../../src/shared/fork-context.ts";
 import { contextModeLabel } from "../../src/runs/shared/context-mode.ts";
 import { discoverAgentSnapshot } from "../../src/agents/agents.ts";
@@ -109,15 +109,33 @@ describe("wrapSummaryTask", () => {
 
 describe("parseBriefResponse", () => {
 	it("accepts a single-key brief object", () => {
-		assert.equal(parseBriefResponse('{"brief":"Do Y."}', 4096, "worker"), "Do Y.");
+		assert.equal(parseBriefResponse('{"brief":"Do Y."}'), "Do Y.");
 	});
 
-	it("rejects invalid JSON, empty briefs, and oversized briefs", () => {
-		assert.throws(() => parseBriefResponse("not json", 4096, "worker"), /invalid JSON/);
-		assert.throws(() => parseBriefResponse('{"brief":"   "}', 4096, "worker"), /empty/);
-		const tooLong = `{"brief":"${"x".repeat(5000)}"}`;
-		assert.throws(() => parseBriefResponse(tooLong, 4096, "worker"), /exceeds the 4096-character budget/);
-		assert.throws(() => parseBriefResponse('{"other":"x"}', 4096, "worker"), /empty brief/);
+	it("rejects invalid JSON and empty briefs", () => {
+		assert.throws(() => parseBriefResponse("not json"), /invalid JSON/);
+		assert.throws(() => parseBriefResponse('{"brief":"   "}'), /empty/);
+		assert.throws(() => parseBriefResponse('{"other":"x"}'), /empty brief/);
+	});
+
+	it("returns an oversized brief in full instead of rejecting it", () => {
+		const long = "x".repeat(20_000);
+		assert.equal(parseBriefResponse(JSON.stringify({ brief: long })), long);
+	});
+});
+
+describe("brief length is advisory", () => {
+	it("states the character target as an aim, not a limit", () => {
+		const prompt = briefSystemPrompt("planner", DEFAULT_BRIEF_INSTRUCTION, 16_000);
+		assert.match(prompt, /Aim for at most 16000 characters/);
+		assert.match(prompt, /a longer brief is used as-is/);
+	});
+
+	it("derives output-token room from the character target", () => {
+		// 16000 chars / 1 char-per-token worst case + 256 wrapper overhead.
+		assert.equal(briefMaxTokens(16_000, undefined), 16_256);
+		assert.equal(briefMaxTokens(16_000, 16_256), 16_256);
+		assert.equal(briefMaxTokens(16_000, 8_192), 8_192, "a smaller model cap still wins");
 	});
 });
 

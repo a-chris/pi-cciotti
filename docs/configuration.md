@@ -159,15 +159,15 @@ WorkflowScript calls use background execution when the request omits `async`. Se
 {
   "summaryContext": {
     "model": "openai-codex/gpt-5.6-luna:max",
-    "maxBriefChars": 4096,
+    "maxBriefChars": 16000,
     "maxInputChars": 100000
   }
 }
 ```
 
-Configures launches resolved to `context: "summary"`: the parent session is distilled into a role-directed context brief that is prepended to the child's task. Each field is optional; `model` defaults to the parent's own model, `maxBriefChars` to 4096, and `maxInputChars` (the transcript budget fed to the brief generator) to 100000. The child agent may declare a role-directed shaping instruction via the `contextBrief` frontmatter field to steer what the brief covers (for example a scout wants entry points and open questions, a reviewer wants decisions and diffs). Without one, a generic distillation instruction is used.
+Configures launches resolved to `context: "summary"`: the parent session is distilled into a role-directed context brief that is prepended to the child's task. Each field is optional; `model` defaults to the parent's own model, `maxBriefChars` to 16000, and `maxInputChars` (the transcript budget fed to the brief generator) to 100000. `maxBriefChars` is an advisory target given to the model, not a limit: a brief that runs longer is still prepended in full, and the request's output-token room is derived from it so a brief near the target is never cut mid-JSON. The child agent may declare a role-directed shaping instruction via the `contextBrief` frontmatter field to steer what the brief covers (for example a scout wants entry points and open questions, a reviewer wants decisions and diffs). Without one, a generic distillation instruction is used.
 
-Summary briefs never reuse Pi compaction summaries: the generator reads raw recent session history (user text, assistant text, tool-call names; thinking and tool-result bodies are skipped) newest-first up to the input budget, and calls the configured model once per agent with a strict JSON `{"brief":"..."}` contract. Any generation failure (missing parent session, unresolvable model, auth error, invalid JSON, budget overflow) falls back to a fresh launch for that child with a warning — it never aborts the run.
+Summary briefs never reuse Pi compaction summaries: the generator reads raw recent session history (user text, assistant text, tool-call names; thinking and tool-result bodies are skipped) newest-first up to the input budget, and calls the configured model once per agent with a strict JSON `{"brief":"..."}` contract. Any generation failure (missing parent session, unresolvable model, auth error, invalid JSON, truncated reply) falls back to a fresh launch for that child with a warning — it never aborts the run. An oversized brief is not a failure.
 
 ## `forkContext`
 

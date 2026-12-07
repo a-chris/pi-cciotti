@@ -8,6 +8,6 @@ Use `scout` to inspect the relevant local files, existing patterns, constraints,
 
 Give each subagent a specific meta prompt. Ask them to return concise findings plus the remaining clarification questions that matter for implementation confidence.
 
-After they return, synthesize what we know and use the `interview` tool to ask me the unresolved questions needed to reach a shared understanding.
+After they return, synthesize what we know and ask me the unresolved questions directly in your reply, so we can reach a shared understanding before planning or implementing.
 
 $@

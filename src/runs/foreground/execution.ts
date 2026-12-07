@@ -57,7 +57,6 @@ import { planCompletionEvidence } from "../shared/completion-evidence.ts";
 import { truncatedReplyError } from "../../shared/truncated-reply.ts";
 import { preflightLaunchCwd } from "../shared/launch-cwd.ts";
 import { createJsonlWriter } from "../../shared/jsonl-writer.ts";
-import { createOrcaProgressTab, type OrcaProgressTab } from "../shared/orca-progress-tabs.ts";
 import { resolvePermissionRules } from "../shared/permissions.ts";
 import { applyThinkingSuffix, deriveForkPromptCacheKey } from "../shared/child-tool-plan.ts";
 import { deriveChildSessionName } from "../../shared/child-session-name.ts";
@@ -341,7 +340,6 @@ async function runSingleAttempt(
 		attemptNotes: string[];
 		outputSnapshot?: SingleOutputSnapshot;
 		originalTask?: string;
-		orcaProgressTab?: OrcaProgressTab;
 		launchWarnings: { emitted: boolean };
 		verifyModel: boolean;
 		modelCandidates?: string[];
@@ -893,7 +891,6 @@ async function runSingleAttempt(
 			if (lifecycleFinished) return;
 			jsonlWriter.writeLine(JSON.stringify(projectChildSessionEventForJson(evt)));
 			shared.transcriptWriter?.writeChildEvent(evt);
-			shared.orcaProgressTab?.event(evt);
 			if (evt.type === "compaction_start") compactionStartedReceived = true;
 			if (evt.type === "compaction_end" && evt.willRetry === true) {
 				compactionStartedReceived = false;
@@ -1735,14 +1732,6 @@ async function runSyncCompletionInner(
 		}
 	}
 
-	const orcaProgressTab = createOrcaProgressTab({
-		cwd: options.cwd ?? runtimeCwd,
-		runId: options.runId,
-		agent: agentName,
-		index: options.index ?? 0,
-	});
-	if (orcaProgressTab) options.onOrcaProgressTabCreated?.(orcaProgressTab);
-
 	const persistResultMetadata = (target: SingleResult): void => {
 		persistSingleResultMetadata({
 			metadataPath: artifactPathsResult?.metadataPath,
@@ -1811,7 +1800,6 @@ async function runSyncCompletionInner(
 				attemptNotes,
 				outputSnapshot,
 				originalTask: task,
-				orcaProgressTab,
 				launchWarnings,
 				verifyModel,
 				modelCandidates: launchModelCandidates,
@@ -2013,27 +2001,6 @@ async function runSyncCompletionInner(
 	return result;
 }
 
-async function runSyncCompletion(
-	runtimeCwd: string,
-	agents: AgentConfig[],
-	agentName: string,
-	task: string,
-	options: RunSyncOptions,
-): Promise<SingleResult> {
-	let orcaProgressTab: OrcaProgressTab | undefined;
-	try {
-		const result = await runSyncCompletionInner(runtimeCwd, agents, agentName, task, {
-			...options,
-			onOrcaProgressTabCreated: (tab) => { orcaProgressTab = tab; },
-		});
-		orcaProgressTab?.finish(result.stopped ? "stopped" : result.exitCode === 0 && !result.error ? "completed" : "failed", result.sessionFile);
-		return result;
-	} catch (error) {
-		orcaProgressTab?.finish("failed");
-		throw error;
-	}
-}
-
 /**
  * Runs the authoritative completion pipeline independently from the foreground
  * receipt. Detachment is same-runtime only: it does not adopt or daemonize work.
@@ -2059,7 +2026,7 @@ export async function runSync(
 	if (originSignal?.aborted) forwardOriginAbort();
 	else originSignal?.addEventListener("abort", forwardOriginAbort, { once: true });
 
-	const completion = runSyncCompletion(runtimeCwd, agents, agentName, task, {
+	const completion = runSyncCompletionInner(runtimeCwd, agents, agentName, task, {
 		...options,
 		signal: originController.signal,
 		onDetachedExit: undefined,

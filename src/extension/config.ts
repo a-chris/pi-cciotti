@@ -100,18 +100,6 @@ function validateCapacityConfig(value: unknown): void {
 	}
 }
 
-function validateOrcaProgressTabsConfig(value: unknown): void {
-	if (value === undefined) return;
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("config.orcaProgressTabs must be a JSON object");
-	const config = value as Record<string, unknown>;
-	for (const key of Object.keys(config)) {
-		if (key !== "enabled") throw new Error(`config.orcaProgressTabs.${key} is not supported`);
-	}
-	if (config.enabled !== undefined && typeof config.enabled !== "boolean") {
-		throw new Error("config.orcaProgressTabs.enabled must be a boolean");
-	}
-}
-
 function validateMainWindowRendererConfig(value: unknown): void {
 	if (value === undefined) return;
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("config.mainWindowRenderer must be a JSON object");
@@ -231,9 +219,9 @@ function validateConfig(config: Record<string, unknown>): void {
 	if (config.modelExclusions !== undefined) throw new Error("config.modelExclusions was removed; model failures are no longer persisted or used for automatic switching");
 	if (config.toolDescriptionMode !== undefined) throw new Error("config.toolDescriptionMode was removed; the facade tool descriptions are fixed and depth lives in guide topics");
 	if (config.maxSubagentDepth !== undefined) throw new Error("config.maxSubagentDepth was removed; children cannot launch subagents, so there is no nesting depth to cap");
+	if (config.orcaProgressTabs !== undefined) throw new Error("config.orcaProgressTabs was removed; the Orca observer subsystem is gone and no Orca command is invoked");
 	validateModelResponseAliases(config.modelResponseAliases);
 	validateMainWindowRendererConfig(config.mainWindowRenderer);
-	validateOrcaProgressTabsConfig(config.orcaProgressTabs);
 }
 
 /**
@@ -244,7 +232,7 @@ function validateConfig(config: Record<string, unknown>): void {
  */
 const FAIL_CLOSED_CONFIG_KEYS = [
 	"worktreeBranchPrefix",
-	"modelResponseAliases", "modelExclusions", "worktreeProvider", "toolDescriptionMode", "maxSubagentDepth",
+	"modelResponseAliases", "modelExclusions", "worktreeProvider", "toolDescriptionMode", "maxSubagentDepth", "orcaProgressTabs",
 	"checkpointBeforeDeadlineMs", "timeoutMs", "toolTimeoutMs", "toolBudget", "control", "delegationLevel",
 ] as const;
 

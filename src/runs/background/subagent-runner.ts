@@ -135,7 +135,6 @@ import { acquireSessionLease, type SessionLeaseRequest } from "../shared/session
 import { buildExternalCliPrompt, runExternalCli } from "../shared/external-cli-runner.ts";
 import { resolveExternalCliRunnerStatus } from "../shared/external-cli-contract.ts";
 import { runExternalJob } from "../shared/external-job-runner.ts";
-import { createOrcaProgressTab, type OrcaProgressTab } from "../shared/orca-progress-tabs.ts";
 import type { ResolvedSubagentCapabilityCeiling } from "../shared/capability-ceiling.ts";
 
 // This process hosts child sessions. An ambient copy of pi-cciotti loaded
@@ -657,7 +656,6 @@ interface SingleStepContext {
 	skipAcceptance?: () => boolean;
 	/** False when sibling work in the same Git worktree could have caused the tracked diff. */
 	trackedMutationEvidenceForCompletionGuard?: boolean;
-	orcaProgressTab?: OrcaProgressTab;
 }
 
 export async function runSingleStepInner(
@@ -826,7 +824,6 @@ export async function runSingleStepInner(
 		const outputSnapshot = captureSingleOutputSnapshot(step.outputPath);
 		const onExternalOutput = (chunk: Buffer): void => {
 			if (chunk.length > 0) ctx.onExternalStreamActivity?.();
-			ctx.orcaProgressTab?.append(chunk.toString("utf-8"));
 		};
 		const externalInput = omitUndefinedProperties({
 			command: runner.command,
@@ -1103,7 +1100,6 @@ export async function runSingleStepInner(
 				} catch {
 					// The output log is observability only.
 				}
-				ctx.orcaProgressTab?.append(`${line}\n`);
 			},
 			registerInterrupt: ctx.registerInterrupt,
 			registerTimeout: ctx.registerTimeout,
@@ -1493,14 +1489,6 @@ export async function runSingleStepInner(
 	return attachContractProjections(result as unknown as import("../../shared/types.ts").SingleResult) as unknown as typeof result;
 }
 
-async function runSingleStep(
-	step: SubagentStep,
-	ctx: SingleStepContext,
-): Promise<StepResult & { completionGuardTriggered?: boolean }> {
-	if (!step.importAsyncRoot) ctx.orcaProgressTab?.section({ agent: step.agent, index: ctx.flatIndex, count: ctx.flatStepCount });
-	return runSingleStepInner(step, ctx);
-}
-
 type RunnerStatusStep = NonNullable<AsyncStatus["steps"]>[number] & {
 	exitCode?: number | null;
 	description?: string;
@@ -1578,7 +1566,7 @@ function resolveAsyncStepTranscriptPath(input: {
 	).transcriptPath;
 }
 
-type SingleStepResult = Awaited<ReturnType<typeof runSingleStep>>;
+type SingleStepResult = Awaited<ReturnType<typeof runSingleStepInner>>;
 
 function missingRequiredOutputAfterUsefulMutation(result: SingleStepResult): boolean {
 	const effects = result.effects;
@@ -1621,7 +1609,7 @@ async function runSingleStepWithTimeout(
 	ctx: SingleStepContext,
 	parentDeadlineAt?: number,
 ): Promise<SingleStepResult> {
-	if (step.timeoutMs === undefined) return runSingleStep(step, parentDeadlineAt === undefined ? ctx : {
+	if (step.timeoutMs === undefined) return runSingleStepInner(step, parentDeadlineAt === undefined ? ctx : {
 		...ctx,
 		deadlineAt: ctx.deadlineAt === undefined ? parentDeadlineAt : Math.min(ctx.deadlineAt, parentDeadlineAt),
 	});
@@ -1648,7 +1636,7 @@ async function runSingleStepWithTimeout(
 	const timer = setTimeout(triggerTimeout, timeoutMs);
 	timer.unref?.();
 	try {
-		return await runSingleStep(step, {
+		return await runSingleStepInner(step, {
 			...ctx,
 			registerTimeout,
 			deadlineAt: Date.now() + timeoutMs,
@@ -1754,17 +1742,6 @@ export async function runSubagent(
 			step.processTerminal = { version: 1, state: "pending", runId: id, runnerProcessInstanceId: config.runnerProcessInstanceId };
 		}
 	}
-	const initialAgentLabel = initialStatusSteps.length === 1
-		? initialStatusSteps[0]!.agent
-		: `workflow:${initialStatusSteps.map((step) => step.agent).join("->")}`;
-	const orcaProgressTab = flatSteps.every((step) => step.importAsyncRoot) ? undefined : createOrcaProgressTab({
-		cwd,
-		runId: id,
-		agent: initialAgentLabel,
-		index: 0,
-		stepCount: Math.max(initialStatusSteps.length, 1),
-	});
-
 	const statusPayload: RunnerStatusPayload = omitUndefinedProperties({
 		lifecycleArtifactVersion: SUBAGENT_LIFECYCLE_ARTIFACT_VERSION,
 		runId: id,
@@ -3184,7 +3161,6 @@ export async function runSubagent(
 				onExternalStreamActivity: () => recordExternalStreamActivity(flatIndex),
 				onExternalJob: (externalJob) => updateExternalJob(flatIndex, externalJob),
 				skipAcceptance: () => timedOut || stopped || childStopRequests.has(flatIndex),
-				orcaProgressTab,
 				}), config.deadlineAt);
 			} catch (error) {
 				if (singleWorktreeSetup) await cleanupRemainingWorktree(singleWorktreeSetup, stepIndex, flatIndex);
@@ -3676,7 +3652,6 @@ export async function runSubagent(
 		finalResultPublication = undefined;
 	}
 	writeStatusPayload();
-	await orcaProgressTab?.finish(statusPayload.state === "complete" ? "completed" : statusPayload.state === "stopped" ? "stopped" : "failed", effectiveSessionFile);
 	appendJsonl(
 		eventsPath,
 		JSON.stringify({

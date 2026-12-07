@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { resultFilesForSession } from "../../src/runs/background/result-files.ts";
 import { deliverStopRequest } from "../../src/runs/background/control-channel.ts";
-import { type AsyncStatus, TEMP_ROOT_DIR } from "../../src/shared/types.ts";
+import { type AsyncStatus } from "../../src/shared/types.ts";
 import { writeNodeCommand } from "../support/node-command.ts";
 
 const tempDirs: string[] = [];
@@ -19,12 +19,6 @@ async function cleanupTestOwnership(primaryFailure?: unknown): Promise<void> {
 	if (activeProcesses.size > 0) failures.push(new Error(`Test-owned processes did not close: ${[...activeProcesses.keys()].map((child) => child.pid ?? "unknown").join(", ")}`));
 	if (failures.length > 0) throw new AggregateError(primaryFailure === undefined ? failures : [primaryFailure, ...failures], "Test-owned process cleanup did not drain");
 	for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
-	const progressDir = path.join(TEMP_ROOT_DIR, "orca-progress");
-	if (fs.existsSync(progressDir)) {
-		for (const name of fs.readdirSync(progressDir)) {
-			if (name.startsWith("orca-observer-external-")) fs.rmSync(path.join(progressDir, name), { force: true });
-		}
-	}
 	if (primaryFailure !== undefined) throw primaryFailure;
 }
 
@@ -483,54 +477,5 @@ describe("external CLI async lifecycle", () => {
 		const result = JSON.parse(fs.readFileSync(resultPath, "utf-8"));
 		assert.equal(result.success, true);
 		assert.equal(result.results[0].output, "ok");
-	});
-
-	it("mirrors a child into Orca without replacing its configured runner", { skip: process.platform === "win32" ? "Orca progress tabs are not supported on Windows" : undefined }, async () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-orca-observer-"));
-		tempDirs.push(dir);
-		const asyncDir = path.join(dir, "async");
-		const agentDir = path.join(dir, "agent-dir");
-		const capture = path.join(dir, "orca-args.json");
-		const fakeOrca = writeNodeCommand(dir, "orca", "require('fs').writeFileSync(process.env.ORCA_TEST_CAPTURE, JSON.stringify(process.argv.slice(2)))");
-		fs.mkdirSync(asyncDir);
-		fs.mkdirSync(path.join(agentDir, "extensions", "subagent"), { recursive: true });
-		fs.writeFileSync(path.join(agentDir, "extensions", "subagent", "config.json"), JSON.stringify({ orcaProgressTabs: { enabled: true } }));
-		const resultPath = path.join(dir, "result.json");
-		const configPath = path.join(dir, "config.json");
-		fs.writeFileSync(configPath, JSON.stringify({
-			id: "orca-observer-external",
-			sessionId: "session-orca-external",
-			steps: [{
-				agent: "external",
-				task: "Task text",
-				runner: { type: "external-cli", command: process.execPath, args: ["-e", "process.stdout.write('native runner output')"] },
-				systemPrompt: "System text",
-				systemPromptMode: "replace",
-				inheritProjectContext: false,
-				inheritSkills: false,
-			}],
-			resultPath,
-			cwd: dir,
-			placeholder: "{previous}",
-			artifactConfig: { enabled: false },
-			asyncDir,
-			resultMode: "single",
-		}));
-		const repo = path.resolve(import.meta.dirname, "../..");
-		const exitCode = await runProcess(
-			process.execPath,
-			[path.join(repo, "node_modules/jiti/lib/jiti-cli.mjs"), path.join(repo, "src/runs/background/subagent-runner.ts"), configPath],
-			repo,
-			{ ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_ORCA_BINARY: fakeOrca, ORCA_TEST_CAPTURE: capture },
-		);
-		assert.equal(exitCode, 0);
-		const result = JSON.parse(fs.readFileSync(resultPath, "utf-8"));
-		assert.equal(result.results[0].runner.type, "external-cli");
-		assert.match(result.results[0].output, /native runner output/);
-		await waitForFile(capture);
-		const args = JSON.parse(fs.readFileSync(capture, "utf-8")) as string[];
-		assert.deepEqual(args.slice(0, 2), ["terminal", "create"]);
-		assert.equal(args[args.indexOf("--worktree") + 1], `path:${path.resolve(dir)}`);
-		assert.match(args[args.indexOf("--title") + 1], /subagents · external/);
 	});
 });

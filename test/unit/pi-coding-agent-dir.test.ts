@@ -377,16 +377,11 @@ Package skill content.
 		assert.throws(() => updateConfig((config) => config), /config\.mainWindowRenderer\.compactResultMaxLines must be a positive integer/);
 	});
 
-	it("loads and validates experimental Orca progress-tab config", () => {
+	it("rejects the removed Orca progress-tabs config key", () => {
 		const configPath = path.join(agentDir, "extensions", "subagent", "config.json");
 		writeFile(configPath, JSON.stringify({ orcaProgressTabs: { enabled: true } }));
-		assert.deepEqual(loadConfig().orcaProgressTabs, { enabled: true });
-
-		writeFile(configPath, JSON.stringify({ orcaProgressTabs: { enabled: "yes" } }));
-		assert.throws(() => updateConfig((config) => config), /config\.orcaProgressTabs\.enabled must be a boolean/);
-
-		writeFile(configPath, JSON.stringify({ orcaProgressTabs: { enabled: true, focus: true } }));
-		assert.throws(() => updateConfig((config) => config), /config\.orcaProgressTabs\.focus is not supported/);
+		assert.throws(() => updateConfig((config) => config), /config\.orcaProgressTabs was removed/);
+		assert.throws(() => loadConfig(), /config\.orcaProgressTabs was removed/);
 	});
 
 	it("hardens and redacts existing run history while recording", () => {

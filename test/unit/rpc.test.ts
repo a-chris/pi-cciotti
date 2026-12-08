@@ -101,10 +101,6 @@ describe("subagent extension RPC bridge", () => {
 			true,
 		);
 		assert.deepEqual(
-			(reply as { data: { capabilities?: { managementActions?: unknown } } }).data.capabilities?.managementActions,
-			[],
-		);
-		assert.deepEqual(
 			(reply as { data: { capabilities?: { fleetStatus?: unknown } } }).data.capabilities?.fleetStatus,
 			{ version: 1 },
 		);
@@ -1171,10 +1167,6 @@ describe("subagent RPC per-method param allowlists", () => {
 
 	it("rejects unknown keys on stop", async () => {
 		await assertRejectsUnknown("stop", { id: "run-1" });
-	});
-
-	it("rejects unknown keys on manage", async () => {
-		await assertRejectsUnknown("manage", { action: "x" });
 	});
 
 	it("rejects unknown keys on ping", async () => {

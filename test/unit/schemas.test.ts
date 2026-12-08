@@ -445,7 +445,6 @@ describe("launch and RPC param surfaces", { skip: !schemasAvailable ? "typebox n
 		["RpcResumeParams", ["message", "output", "outputMode", "id", "runId", "dir", "index"]],
 		["RpcInterruptParams", ["id", "runId", "dir", "index"]],
 		["RpcStopParams", ["id", "runId", "dir", "index", "childId"]],
-		["RpcManageParams", ["action", "id"]],
 	];
 
 	const rpcSchemas: Array<[string, unknown]> = rpcSurface.map(([name]) => [name, schemas[name]] as [string, unknown]);

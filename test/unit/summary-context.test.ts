@@ -345,9 +345,62 @@ describe("generateContextBrief cache-aware replay", () => {
 			assert.equal(request.options.cacheRetention, "long");
 			assert.equal(request.options.sessionId, "session-uuid");
 			assert.equal(request.options.maxTokens, 16_256);
-			assert.equal("reasoning" in request.options, false, "reasoning stays off on the replay");
+			assert.equal("reasoning" in request.options, false, "reasoning stays off without a captured level");
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("passes the captured thinking level through with headroom for thinking tokens", async () => {
+		const dir = tempDir("brief-replay-thinking");
+		try {
+			const replay = { ...replayInput(), thinkingLevel: "high" };
+			const { complete, requests } = recordingComplete(['{"brief":"Brief."}'], 1_000_000);
+			const warnings = await captureWarnings(async () => {
+				const brief = await generateContextBrief({
+					sessionFile: path.join(dir, "absent.jsonl"),
+					agentName: "planner",
+					ctx: fakeBriefContext("session-uuid", undefined),
+					replay,
+					complete,
+				});
+				assert.equal(brief, "Brief.");
+			});
+			assert.deepEqual(warnings, []);
+			const request = requests[0]!;
+			// The parent's thinking level is replayed as reasoning so pi-ai regenerates the
+			// request's thinking configuration and managed-effort markers byte-identically.
+			assert.equal(request.options.reasoning, "high");
+			assert.equal(request.options.maxTokens, 16_256 + 8_192);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("warns when an Anthropic replay reads far less than its replayed prefix", async () => {
+		const dir = tempDir("brief-replay-plateau");
+		try {
+			const big = {
+				...replayInput(),
+				messages: [
+					{ role: "user", content: [{ type: "text", text: "Refactor the client.".repeat(8000) }], timestamp: 1 },
+				] as unknown as Message[],
+			};
+			const { complete } = recordingComplete(['{"brief":"Brief."}'], 14_311);
+			const warnings = await captureWarnings(async () => {
+				const brief = await generateContextBrief({
+					sessionFile: path.join(dir, "absent.jsonl"),
+					agentName: "planner",
+					ctx: fakeBriefContext("session-uuid", undefined),
+					replay: big,
+					complete,
+				});
+				assert.equal(brief, "Brief.");
+			});
+			assert.equal(warnings.length, 1);
+			assert.match(warnings[0]!, /read only 14311 of/);
+		} finally {
+				fs.rmSync(dir, { recursive: true, force: true });
 		}
 	});
 

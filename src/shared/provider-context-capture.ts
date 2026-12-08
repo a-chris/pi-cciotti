@@ -1,4 +1,3 @@
-import { convertToLlm } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Message, Tool } from "@earendil-works/pi-ai";
 import { BRIEF_CHARS_PER_TOKEN, DEFAULT_MAX_BRIEF_CHARS, briefMaxTokens } from "./context-brief.ts";
@@ -86,6 +85,160 @@ export function decodeTools(payload: unknown): Tool[] | undefined {
 }
 
 /**
+ * Reverse-map Anthropic payload messages into pi-ai `Message[]`. This is the
+ * byte-truth source: whatever pi-ai's own pipeline produced for the parent is
+ * what the provider cached, so replaying the payload's messages — rather than
+ * re-deriving them from `context` events — keeps the prefix identical by
+ * construction and immune to pi/pi-ai pipeline drift.
+ *
+ * Managed-effort models (`supportsMidConvoEffort`) carry synthetic
+ * `{role:"system",content:[],output_config:{effort}}` messages: one before each
+ * assistant message that records its `providerThinkingLevel`, and one trailing.
+ * The pre-assistant markers are recovered by reattaching the effort onto the
+ * decoded assistant message (`convertMessages` re-inserts them at the same
+ * positions); the trailing marker is regenerated from the replay's `reasoning`
+ * option, which the replay passes from the captured thinking level.
+ *
+ * Fail-closed, like every decoder here: any block or message shape that cannot
+ * round-trip through pi-ai's serializer rejects the whole capture.
+ */
+export function decodeMessages(
+	payload: unknown,
+	model: { provider: string; id: string; api: string },
+): Message[] | undefined {
+	if (!isRecord(payload) || !Array.isArray(payload.messages)) return undefined;
+	const messages: Message[] = [];
+	let pendingEffort: string | undefined;
+	for (const [index, entry] of payload.messages.entries()) {
+		if (!isRecord(entry) || typeof entry.role !== "string") return undefined;
+		if (entry.role === "system") {
+			// Synthetic managed-effort marker: empty content plus an output_config effort.
+			if (Array.isArray(entry.content) && entry.content.length === 0 && isRecord(entry.output_config) && typeof entry.output_config.effort === "string") {
+				if (index === payload.messages.length - 1) continue; // trailing marker: regenerated from the replay's reasoning option
+				pendingEffort = entry.output_config.effort;
+				continue;
+			}
+			return undefined; // mid-conversation system text or native tool changes: not reversible
+		}
+		if (entry.role === "user") {
+			if (pendingEffort !== undefined) return undefined; // a marker never precedes a user message in pi-ai's output
+			if (!Array.isArray(entry.content)) return undefined;
+			const blocks: Record<string, unknown>[] = [];
+			let toolResultBlocks: Record<string, unknown>[] | undefined;
+			for (const block of entry.content) {
+				if (!isRecord(block)) return undefined;
+				if (block.type === "tool_result") {
+					if (typeof block.tool_use_id !== "string" || !block.tool_use_id) return undefined;
+					if (toolResultBlocks === undefined && blocks.length > 0) return undefined; // pi-ai groups pure tool_result user messages only
+					(toolResultBlocks ??= []).push(block);
+					continue;
+				}
+				if (toolResultBlocks !== undefined) return undefined; // text after tool_result: not a pi-ai grouping
+				if (block.type === "text" && typeof block.text === "string") {
+					blocks.push({ type: "text", text: block.text });
+					continue;
+				}
+				return undefined; // images and any other block: conservative reject
+			}
+			if (toolResultBlocks !== undefined) {
+				for (const block of toolResultBlocks) {
+					// pi-ai serializes tool results as one concatenated string of its text blocks
+					// (convertContentBlocks joins with "\n"); arrays only appear for images, which
+					// this decoder rejects anyway. One text block round-trips to the same string.
+					const content: unknown = block.content;
+					if (typeof content !== "string") return undefined;
+					const mapped: { type: "text"; text: string }[] = [{ type: "text", text: content }];
+					messages.push({
+						role: "toolResult",
+						toolCallId: block.tool_use_id,
+						content: mapped,
+						...(block.is_error === true ? { isError: true } : {}),
+					} as unknown as Message);
+				}
+				continue;
+			}
+			if (blocks.length === 0) return undefined;
+			messages.push({ role: "user", content: blocks, timestamp: 0 } as unknown as Message);
+			continue;
+		}
+		if (entry.role === "assistant") {
+			if (!Array.isArray(entry.content) || entry.content.length === 0) return undefined;
+			const content: Record<string, unknown>[] = [];
+			for (const block of entry.content) {
+				if (!isRecord(block)) return undefined;
+				if (block.type === "text" && typeof block.text === "string") {
+					content.push({ type: "text", text: block.text });
+					continue;
+				}
+				if (block.type === "thinking" && typeof block.thinking === "string") {
+					// pi-ai content blocks carry `thinkingSignature`; the payload names it `signature`.
+					content.push({
+						type: "thinking",
+						thinking: block.thinking,
+						...(typeof block.signature === "string" && block.signature.trim().length > 0 ? { thinkingSignature: block.signature } : {}),
+					});
+					continue;
+				}
+				if (block.type === "redacted_thinking" && typeof block.data === "string") {
+					content.push({ type: "thinking", thinkingSignature: block.data, redacted: true });
+					continue;
+				}
+				if (block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string" && isRecord(block.input)) {
+					content.push({ type: "toolCall", id: block.id, name: block.name, arguments: block.input });
+					continue;
+				}
+				return undefined;
+			}
+			// SAFETY: pi-ai's AssistantMessage also carries usage/stopReason/timestamp, none of which
+			// serialize to the payload; neutral defaults keep the serializer's output unchanged.
+			messages.push({
+				role: "assistant",
+				content,
+				api: model.api,
+				provider: model.provider,
+				model: model.id,
+				...(pendingEffort !== undefined ? { providerThinkingLevel: pendingEffort } : {}),
+			} as unknown as Message);
+			pendingEffort = undefined;
+			continue;
+		}
+		return undefined; // any other role: not reversible
+	}
+	if (pendingEffort !== undefined) return undefined; // a non-trailing marker never followed by its assistant message
+	return messages;
+}
+
+/**
+ * Recover the parent's active effort from the trailing managed-effort marker.
+ * This is the byte-truth of the request's thinking level: the marker is exactly
+ * what `insertThinkingLevelMessages` appended from the parent's reasoning
+ * option, so deriving the replay's level from it reproduces the marker by
+ * construction, regardless of which thinking level pi reported.
+ */
+export function decodeActiveEffort(payload: unknown): string | undefined {
+	if (!isRecord(payload) || !Array.isArray(payload.messages)) return undefined;
+	const last = payload.messages.at(-1);
+	if (!isRecord(last) || last.role !== "system" || !Array.isArray(last.content) || last.content.length !== 0) return undefined;
+	const effort = isRecord(last.output_config) && typeof last.output_config.effort === "string" ? last.output_config.effort : undefined;
+	return effort || undefined;
+}
+
+/**
+ * Invert pi-ai's `mapThinkingLevelToEffort`: the level whose mapped effort equals
+ * the marker's. Falls back to the same default branch pi-ai uses for unmapped levels.
+ */
+export function levelForEffort(effort: string, model: { thinkingLevelMap?: Record<string, string> }): string | undefined {
+	for (const [level, mapped] of Object.entries(model.thinkingLevelMap ?? {})) {
+		if (mapped === effort) return level;
+	}
+	if (effort === "low" || effort === "minimal") return "low";
+	if (effort === "medium") return "medium";
+	if (effort === "high") return "high";
+	if (effort === "xhigh" || effort === "max") return effort;
+	return undefined;
+}
+
+/**
  * Recover the parent's long-retention marker. There is no literal
  * `cacheRetention` on a payload: Anthropic carries `cache_control.ttl === "1h"`,
  * OpenAI-completions carries `prompt_cache_retention === "24h"`. Omitting the
@@ -157,6 +310,7 @@ export function resolveBriefReplay(
 		systemPrompt: captured.systemPrompt,
 		tools: captured.tools,
 		messages: captured.messages,
+		...(captured.thinkingLevel ? { thinkingLevel: captured.thinkingLevel } : {}),
 		...(captured.cacheRetention ? { cacheRetention: captured.cacheRetention } : {}),
 	};
 }
@@ -192,54 +346,49 @@ function parentSessionId(state: SubagentState, ctx: ExtensionContext): string | 
 }
 
 /**
- * Register the parent-only capture. `context` carries the AgentMessage[] that
- * became the provider messages; `before_provider_request` carries the payload
- * the provider actually saw. Only when both belong to the tracked parent session
- * and every decoder succeeds is the single slot replaced.
+ * Register the parent-only capture. `before_provider_request` carries the exact
+ * payload the provider saw; every decoder (system prompt, tools, messages) must
+ * succeed before the single slot is replaced. The `context` event is deliberately
+ * not used: its AgentMessage[] predates pi's own transform/convert pipeline, so a
+ * replay built from it diverges from the bytes the provider actually cached.
  */
 export function registerProviderContextCapture(pi: ExtensionAPI, state: SubagentState): void {
-	// SAFETY: pi.on is overloaded by event name; narrow it to the four handlers this module registers.
+	// SAFETY: pi.on is overloaded by event name; narrow it to the three handlers this module registers.
 	const onCaptureEvent = pi.on as unknown as (event: string, handler: (event: unknown, ctx: ExtensionContext) => void) => void;
-	let pending: { sessionId: string; messages: Message[] } | undefined;
-
-	onCaptureEvent("context", (event, ctx) => {
-		const sessionId = parentSessionId(state, ctx);
-		if (!sessionId || !isRecord(event) || !Array.isArray(event.messages)) {
-			pending = undefined;
-			return;
-		}
-		try {
-			// SAFETY: context events carry AgentMessage[]; convertToLlm is pi's own conversion.
-			pending = { sessionId, messages: convertToLlm(event.messages as Parameters<typeof convertToLlm>[0]) };
-		} catch {
-			pending = undefined;
-		}
-	});
 
 	onCaptureEvent("before_provider_request", (event, ctx) => {
 		const sessionId = parentSessionId(state, ctx);
-		if (!sessionId || !pending || pending.sessionId !== sessionId || !isRecord(event)) return;
+		if (!sessionId || !isRecord(event)) return;
 		const payload: unknown = event.payload;
 		const systemPrompt = decodeSystemPrompt(payload);
 		const tools = decodeTools(payload);
 		if (systemPrompt === undefined || tools === undefined) return;
 		const model = ctx.model;
 		if (!model?.provider || !model.id || !model.api) return;
+		const messages = decodeMessages(payload, { provider: model.provider, id: model.id, api: model.api });
+		if (messages === undefined) return;
 		// An undefined retention is not an undecodable request: it means the pi-ai default "short".
 		const cacheRetention = decodeCacheRetention(payload);
-		// SAFETY: some pi versions expose the thinking level here; it is optional diagnostics data.
-		const thinkingLevel = (ctx as { getThinkingLevel?: () => string }).getThinkingLevel?.();
+		// The trailing effort marker is the request's byte-truth: deriving the level from it
+		// regenerates every marker exactly, independent of pi exposing getThinkingLevel.
+		// SAFETY: some pi versions expose the thinking level here; it is the fallback when the
+		// request carries no managed-effort markers (budget-thinking models still want reasoning
+		// so replayed thinking blocks are accepted).
+		const ctxThinkingLevel = (ctx as { getThinkingLevel?: () => string }).getThinkingLevel?.();
+		const activeEffort = decodeActiveEffort(payload);
+		const thinkingLevel = activeEffort !== undefined
+			? levelForEffort(activeEffort, model as { thinkingLevelMap?: Record<string, string> }) ?? ctxThinkingLevel
+			: ctxThinkingLevel;
 		const captured: CapturedProviderContext = {
 			systemPrompt,
 			tools,
-			messages: pending.messages,
+			messages,
 			model: { provider: model.provider, id: model.id, api: model.api },
 			...(thinkingLevel ? { thinkingLevel } : {}),
 			...(cacheRetention ? { cacheRetention } : {}),
 			capturedAt: Date.now(),
 		};
 		state.providerContextCapture = { sessionId, captured };
-		pending = undefined;
 	});
 
 	onCaptureEvent("model_select", (event) => {
@@ -249,7 +398,6 @@ export function registerProviderContextCapture(pi: ExtensionAPI, state: Subagent
 		if (!captured) return;
 		if (captured.model.provider !== selected.provider || captured.model.id !== selected.id || captured.model.api !== selected.api) {
 			state.providerContextCapture = null;
-			pending = undefined;
 		}
 	});
 

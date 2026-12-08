@@ -2324,7 +2324,7 @@ export interface CapturedProviderContext {
 	systemPrompt: string;
 	/** Provider-level tools reverse-mapped from the sent payload. */
 	tools: Tool[];
-	/** AgentMessage[] converted through pi's convertToLlm(). */
+	/** Provider-level messages reverse-mapped from the sent payload. */
 	messages: Message[];
 	model: { provider: string; id: string; api: string };
 	thinkingLevel?: string;
@@ -2345,6 +2345,9 @@ export interface BriefReplayInput {
 	systemPrompt: string;
 	tools: Tool[];
 	messages: Message[];
+	/** Parent's thinking level, replayed as `reasoning` so pi-ai regenerates the
+	 * request's thinking configuration and any managed-effort system messages. */
+	thinkingLevel?: string;
 	/** Parent request's long-retention marker, passed through verbatim. */
 	cacheRetention?: string;
 }

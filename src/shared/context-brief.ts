@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { completeSimple } from "@earendil-works/pi-ai/compat";
-import type { CacheRetention, Message } from "@earendil-works/pi-ai";
+import type { CacheRetention, Message, ThinkingLevel } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveModelCandidate } from "../runs/shared/model-resolution.ts";
 import { splitKnownThinkingSuffix, toModelInfo } from "./model-info.ts";
@@ -19,6 +19,15 @@ export const BRIEF_CHARS_PER_TOKEN = 1;
 const BRIEF_TOKEN_OVERHEAD = 256;
 /** Per-message preview keeps a head+tail window around a truncated middle. */
 const PREVIEW_RESERVE_CHARS = 80;
+/** Chars per token for the report-only replay-depth heuristic; low-balled so only
+ * a real plateau (not rounding) trips the warning. */
+const ESTIMATE_CHARS_PER_TOKEN = 4;
+/** Warn when the replay's cache read covers less than this fraction of its prefix. */
+const REPLAY_DEPTH_WARN_RATIO = 0.5;
+/** Small prefixes are not worth a warning: the absolute miss is a few hundred tokens. */
+const REPLAY_DEPTH_WARN_MIN_TOKENS = 1_000;
+/** Output-token headroom for thinking when the replay passes the parent's level. */
+const REPLAY_THINKING_HEADROOM_TOKENS = 8192;
 
 export const DEFAULT_BRIEF_INSTRUCTION =
 	"Distill the current work of the session: task and intent, decisions made, files touched, current state, open questions, constraints, and risks. Be factual and specific, preferring exact file paths, symbol names, and concrete outcomes over generalities.";
@@ -220,8 +229,11 @@ function parseBriefCompletion(response: Awaited<ReturnType<CompleteSimpleFn>>): 
  * Replay the parent's captured prefix verbatim with exactly one appended user
  * message. `sessionId` reproduces the parent's OpenAI-style prompt-cache key by
  * construction, and the parent's retention is passed through so every
- * `cache_control` block is unchanged. Reasoning stays off: thinking blocks are
- * valid input, but enabling it would eat the brief's output-token room.
+ * `cache_control` block is unchanged. The parent's thinking level is passed as
+ * `reasoning`: managed-effort models regenerate their synthetic effort markers
+ * from it, which keeps the message prefix byte-identical to the parent's cached
+ * one, and thinking tokens get their own `maxTokens` headroom so the brief's
+ * strict-JSON reply is never cut short.
  */
 async function generateReplayBrief(input: ContextBriefInput, replay: BriefReplayInput, maxBriefChars: number): Promise<string> {
 	const instruction = input.contextBrief?.trim() || DEFAULT_BRIEF_INSTRUCTION;
@@ -247,14 +259,27 @@ async function generateReplayBrief(input: ContextBriefInput, replay: BriefReplay
 		// OpenCode's required routing header has to be attached here.
 		headers: withOpencodeSessionHeaders(model, sessionId, auth.headers),
 		env: auth.env,
-		maxTokens: briefMaxTokens(maxBriefChars, model.maxTokens),
+		maxTokens: briefMaxTokens(maxBriefChars, model.maxTokens) + (replay.thinkingLevel ? REPLAY_THINKING_HEADROOM_TOKENS : 0),
 		signal: input.signal,
 		// SAFETY: the capture decoder emits only pi-ai's retention vocabulary, or omits it for "short".
 		cacheRetention: replay.cacheRetention as CacheRetention | undefined,
+		// SAFETY: the captured level is a pi thinking-level string; pi-ai maps it to the provider's effort/budget.
+		...(replay.thinkingLevel ? { reasoning: replay.thinkingLevel as ThinkingLevel } : {}),
 		sessionId,
 	});
-	if (model.api === "anthropic-messages" && response.usage?.cacheRead === 0) {
-		console.warn("[pi-cciotti] cache-aware context brief missed the provider prompt cache (cacheRead=0).");
+	if (model.api === "anthropic-messages") {
+		const cacheRead = response.usage?.cacheRead ?? 0;
+		if (cacheRead === 0) {
+			console.warn("[pi-cciotti] cache-aware context brief missed the provider prompt cache (cacheRead=0).");
+		} else {
+			// Report-only depth check: a read parked at the system+tools plateau while the
+			// replayed prefix is far larger means the message bytes diverged from the
+			// parent's cached request — the exact failure this capture design exists to prevent.
+			const expected = Math.ceil(JSON.stringify(replay.messages).length / ESTIMATE_CHARS_PER_TOKEN);
+			if (expected >= REPLAY_DEPTH_WARN_MIN_TOKENS && cacheRead < expected * REPLAY_DEPTH_WARN_RATIO) {
+				console.warn(`[pi-cciotti] cache-aware context brief read only ${cacheRead} of ~${expected} replayed prefix tokens; the parent's message-level cache was not hit.`);
+			}
+		}
 	}
 	return parseBriefCompletion(response);
 }

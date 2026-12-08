@@ -28,6 +28,7 @@ function declarationEntry(): Record<string, unknown> {
  */
 class StubSessionManager {
 	entries: Record<string, unknown>[] = [declarationEntry()];
+	sessionId = PARENT_SESSION;
 	getEntries(): Record<string, unknown>[] {
 		return this.entries;
 	}
@@ -35,7 +36,7 @@ class StubSessionManager {
 		return this.getEntries().filter((entry) => entry != null);
 	}
 	getSessionId(): string {
-		return PARENT_SESSION;
+		return this.sessionId;
 	}
 	getSessionFile(): undefined {
 		return undefined;
@@ -69,15 +70,14 @@ function fakeContext(manager: unknown): ExtensionContext {
 	} as unknown as ExtensionContext;
 }
 
-function captureMessages(pi: FakePi, ctx: ExtensionContext, agentMessages: unknown[]): unknown {
+function captureMessages(pi: FakePi, ctx: ExtensionContext, payloadMessages: unknown[]): unknown {
 	const state = { currentSessionId: resolveCurrentSessionId(ctx.sessionManager as never) } as unknown as SubagentState;
 	registerProviderContextCapture(pi as unknown as ExtensionAPI, state);
-	pi.emit("context", { messages: agentMessages }, ctx);
 	pi.emit("before_provider_request", {
 		payload: {
 			system: "SYSTEM PROMPT",
 			tools: [],
-			messages: [],
+			messages: payloadMessages,
 		},
 	}, ctx);
 	assert.ok(state.providerContextCapture, "expected the parent request to be captured");
@@ -85,21 +85,21 @@ function captureMessages(pi: FakePi, ctx: ExtensionContext, agentMessages: unkno
 }
 
 describe("cache-aware replay fidelity against a prototype-backed session manager", () => {
-	it("captures the messages produced by buildContextEntries -> convertToLlm on the instance", () => {
+	it("captures the payload's own messages without touching any session context reader", () => {
 		const manager = new StubSessionManager();
-		assert.equal(typeof manager.buildContextEntries, "function");
 		const pi = fakePi();
 		const ctx = fakeContext(manager);
 
-		// The parent pipeline builds entries through the instance, then hands the
-		// AgentMessage[] to the context event. The capture must hold it verbatim.
-		const agentMessages = manager.buildContextEntries().map((entry) => entry.message);
-		const captured = captureMessages(pi, ctx, agentMessages);
-		assert.deepEqual(captured, agentMessages);
-		assert.deepEqual(captured, manager.buildContextEntries().map((entry) => entry.message));
+		// The capture is payload-driven: it never calls buildContextEntries or any other
+		// context reader, so a manager whose readers are absent or lose their receiver
+		// cannot break it. Only session identity (getSessionId/getSessionFile) is read.
+		const payloadMessages = [{ role: "user", content: [{ type: "text", text: "Refactor the client." }] }];
+		const captured = captureMessages(pi, ctx, payloadMessages);
+		assert.deepEqual(captured, [{ role: "user", content: [{ type: "text", text: "Refactor the client." }], timestamp: 0 }]);
 
-		// A detached reader throws before reaching the capture, which pins the call shape.
-		const detached = manager.buildContextEntries;
+		// The identity readers are still called on the instance: a detached reader throws,
+		// which pins the receiver-sensitive call shape that remains on this path.
+		const detached = manager.getSessionId;
 		assert.throws(() => detached());
 	});
 
@@ -128,11 +128,19 @@ describe("cache-aware replay fidelity against a prototype-backed session manager
 			manager.appendMessage(declarationEntry().message);
 			const entries = manager.buildContextEntries();
 			const agentMessages = pi.sessionEntryToContextMessages(entries);
-			const providerMessages = pi.convertToLlm(agentMessages);
+			const providerMessages = pi.convertToLlm(agentMessages) as Array<Record<string, unknown>>;
 
+			// The provider message the real pipeline produces must survive a payload decode
+			// unchanged (modulo the neutral timestamp the decoder adds). This pins that the
+			// payload-driven capture equals pi's own conversion output for real session data.
+			const payloadMessages = providerMessages.map((message) => {
+				const { timestamp: _timestamp, ...rest } = message;
+				return rest;
+			});
 			const fake = fakePi();
-			const captured = captureMessages(fake, fakeContext(manager), agentMessages);
-			assert.deepEqual(captured, providerMessages, "the replay prefix must be exactly pi's own provider-level messages");
+			const captured = captureMessages(fake, fakeContext(manager), payloadMessages) as Array<Record<string, unknown>>;
+			assert.deepEqual(captured.map(({ timestamp: _timestamp, ...rest }) => rest), payloadMessages,
+				"the replay prefix must decode to exactly pi's own provider-level messages");
 		} finally {
 			fs.rmSync(tempDir, { recursive: true, force: true });
 		}

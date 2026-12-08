@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Message, Tool } from "@earendil-works/pi-ai";
-import { convertToLlm } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { CapturedProviderContext, ProviderContextCaptureSlot, SubagentState, SummaryContextConfig } from "../../src/shared/types.ts";
+import { completeSimple } from "@earendil-works/pi-ai/compat";
 import {
+	decodeActiveEffort,
 	decodeCacheRetention,
+	decodeMessages,
 	decodeSystemPrompt,
+	levelForEffort,
 	decodeTools,
 	registerProviderContextCapture,
 	resolveBriefReplay,
@@ -77,6 +80,47 @@ function anthropicPayload(overrides: Record<string, unknown> = {}): Record<strin
 		messages: [{ role: "user", content: [{ type: "text", text: "parent turn" }] }],
 		...overrides,
 	};
+}
+
+/** A managed-effort Anthropic payload exactly like the live dumps: a user turn, a
+ * historical effort marker before the assistant, thinking + tool_use blocks, a
+ * grouped tool_result user message, and the trailing effort marker. */
+function managedPayload(): Record<string, unknown> {
+	return anthropicPayload({
+		system: [{ type: "text", text: "SYSTEM PROMPT", cache_control: { type: "ephemeral" } }],
+		messages: [
+			{ role: "user", content: [{ type: "text", text: "delegate to the worker", cache_control: { type: "ephemeral" } }] },
+			{ role: "system", content: [], output_config: { effort: "high" } },
+			{
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "I should launch the worker agent.", signature: "sig-1" },
+					{ type: "text", text: "Launching." },
+					{ type: "tool_use", id: "toolu_01ABC", name: "subagent", input: { agent: "worker" } },
+				],
+			},
+			{
+				role: "user",
+				content: [
+					{ type: "tool_result", tool_use_id: "toolu_01ABC", content: "worker replied" },
+				],
+			},
+			{ role: "system", content: [], output_config: { effort: "high" } },
+		],
+	});
+}
+
+/** Canonical prefix comparison: key order and cache_control markers do not affect the token prefix. */
+function canonical(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(canonical);
+	if (value !== null && typeof value === "object") {
+		const entries = Object.entries(value as Record<string, unknown>)
+			.filter(([key, child]) => key !== "cache_control" && child !== undefined)
+			.map(([key, child]) => [key, canonical(child)] as [string, unknown]);
+		entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+		return Object.fromEntries(entries);
+	}
+	return value;
 }
 
 interface FakePi {
@@ -206,20 +250,17 @@ describe("provider context decoders", () => {
 });
 
 describe("parent-only provider context capture", () => {
-	it("captures the converted messages, system prompt, tools, model and retention", () => {
+	it("captures the decoded messages, system prompt, tools, model and retention from the payload alone", () => {
 		const pi = fakePi();
 		const state = fakeState();
 		registerProviderContextCapture(pi as unknown as ExtensionAPI, state);
-		const agentMessages = [
-			{ role: "user", content: [{ type: "text", text: "parent turn" }], timestamp: 1 },
-			{ role: "bashExecution", customType: "subagent-slash-result", content: [{ type: "text", text: "custom extension message" }], timestamp: 2 },
-		];
-		pi.emit("context", { messages: agentMessages }, fakeContext());
 		pi.emit("before_provider_request", {
-			payload: anthropicPayload({ system: [
-				{ type: "text", text: OAUTH_PREAMBLE, cache_control: { type: "ephemeral", ttl: "1h" } },
-				{ type: "text", text: "SYSTEM PROMPT", cache_control: { type: "ephemeral" } },
-			] }),
+			payload: anthropicPayload({
+					system: [
+						{ type: "text", text: OAUTH_PREAMBLE, cache_control: { type: "ephemeral", ttl: "1h" } },
+						{ type: "text", text: "SYSTEM PROMPT", cache_control: { type: "ephemeral" } },
+					],
+				}),
 		}, fakeContext());
 		const capture = state.providerContextCapture?.captured;
 		assert.ok(capture);
@@ -239,9 +280,8 @@ describe("parent-only provider context capture", () => {
 		assert.equal(replay.systemPrompt, "SYSTEM PROMPT");
 		assert.equal(replay.tools[0]?.name, "Read");
 		assert.equal(replay.cacheRetention, "long");
-		// The shim's convertToLlm is identity, so pin the property that survives it:
-		// the capture holds exactly what the parent pipeline's conversion produces.
-		assert.deepEqual(capture.messages, convertToLlm(agentMessages as Parameters<typeof convertToLlm>[0]) as Message[]);
+		// The capture holds the payload's own messages, not a re-derived context-event list.
+		assert.deepEqual(capture.messages, [{ role: "user", content: [{ type: "text", text: "parent turn" }], timestamp: 0 }] as unknown as Message[]);
 	});
 
 	it("never lets a nested/foreign session overwrite the parent's slot", () => {
@@ -251,7 +291,6 @@ describe("parent-only provider context capture", () => {
 		const previous = state.providerContextCapture;
 		registerProviderContextCapture(pi as unknown as ExtensionAPI, state);
 		const foreign = fakeContext({ sessionId: "session-child" });
-		pi.emit("context", { messages: [{ role: "user", content: [{ type: "text", text: "child" }], timestamp: 1 }] }, foreign);
 		pi.emit("before_provider_request", { payload: anthropicPayload({ system: "CHILD SYSTEM" }) }, foreign);
 		assert.equal(state.providerContextCapture, previous);
 	});
@@ -263,7 +302,6 @@ describe("parent-only provider context capture", () => {
 		const previous = state.providerContextCapture;
 		registerProviderContextCapture(pi as unknown as ExtensionAPI, state);
 		const ctx = fakeContext();
-		pi.emit("context", { messages: [{ role: "user", content: [{ type: "text", text: "parent" }], timestamp: 1 }] }, ctx);
 		pi.emit("before_provider_request", { payload: { system: [1], tools: [{ name: "x", description: "x", input_schema: {} }] } }, ctx);
 		assert.equal(state.providerContextCapture, previous);
 	});
@@ -299,6 +337,7 @@ describe("brief replay eligibility", () => {
 		assert.equal(replay.systemPrompt, slot.captured.systemPrompt);
 		assert.equal(replay.tools, slot.captured.tools);
 		assert.equal(replay.messages, slot.captured.messages);
+		assert.equal(replay.thinkingLevel, "medium");
 		assert.equal(replay.cacheRetention, "long");
 	});
 
@@ -333,5 +372,129 @@ describe("brief replay eligibility", () => {
 		assert.equal(resolveBriefReplay(fakeContext(), { model: "nonexistent/model" }, slot, { now: NOW }), undefined);
 		const noIdentity = { model: ANTHROPIC, sessionManager: { getSessionId: () => undefined, getSessionFile: () => undefined } } as unknown as ExtensionContext;
 		assert.equal(resolveBriefReplay(noIdentity, undefined as SummaryContextConfig | undefined, slot, { now: NOW }), undefined);
+	});
+});
+
+describe("decodeMessages", () => {
+	const MODEL = { provider: "anthropic", id: "claude-haiku-5-5", api: "anthropic-messages" };
+
+	it("decodes the managed-effort payload shape pi-ai emits, markers included", () => {
+		const messages = decodeMessages(managedPayload(), MODEL);
+		assert.ok(messages);
+		assert.equal(messages.length, 3, "markers are dropped; their effort rides the assistant message");
+		assert.deepEqual(messages[0], { role: "user", content: [{ type: "text", text: "delegate to the worker" }], timestamp: 0 });
+		const assistant = messages[1] as unknown as { providerThinkingLevel?: string; content: unknown[] };
+		assert.equal(assistant.providerThinkingLevel, "high", "the pre-assistant marker becomes the assistant's providerThinkingLevel");
+		assert.equal((assistant.content[0] as { thinking: string }).thinking, "I should launch the worker agent.");
+		assert.deepEqual((assistant.content[2] as { type: string; id: string; name: string; arguments: unknown }), {
+			type: "toolCall", id: "toolu_01ABC", name: "subagent", arguments: { agent: "worker" },
+		});
+		assert.deepEqual(messages[2], { role: "toolResult", toolCallId: "toolu_01ABC", content: [{ type: "text", text: "worker replied" }] });
+	});
+
+	it("rejects shapes that cannot round-trip through pi-ai", () => {
+		const cases: Record<string, unknown>[] = [
+			// marker not adjacent to an assistant message
+			{ role: "user", content: [{ type: "text", text: "x" }] },
+			{ role: "system", content: [], output_config: { effort: "high" } },
+			{ role: "user", content: [{ type: "text", text: "y" }] },
+		];
+		assert.equal(decodeMessages({ messages: cases }, MODEL), undefined);
+		// mid-conversation system text (native tool changes or prompts)
+		assert.equal(decodeMessages({ messages: [
+			{ role: "system", content: [{ type: "text", text: "tools changed" }] },
+		] }, MODEL), undefined);
+		// images
+		assert.equal(decodeMessages({ messages: [
+			{ role: "user", content: [{ type: "image", source: { type: "base64" } }] },
+		] }, MODEL), undefined);
+		// tool_use without an input object
+		assert.equal(decodeMessages({ messages: [
+			{ role: "assistant", content: [{ type: "tool_use", id: "t", name: "n", input: "not-an-object" }] },
+		] }, MODEL), undefined);
+		// tool_result with non-string content (images or exotic shapes)
+		assert.equal(decodeMessages({ messages: [
+			{ role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: [{ type: "text", text: "x" }] }] },
+		] }, MODEL), undefined);
+		// text after tool_result in one user message (not a pi-ai grouping)
+		assert.equal(decodeMessages({ messages: [
+			{ role: "user", content: [
+				{ type: "tool_result", tool_use_id: "t", content: "ok" },
+				{ type: "text", text: "trailing" },
+			] },
+		] }, MODEL), undefined);
+		// unknown role
+		assert.equal(decodeMessages({ messages: [{ role: "wizard", content: [] }] }, MODEL), undefined);
+	});
+
+	it("derives the replay's reasoning level from the trailing effort marker", () => {
+		const payload = managedPayload();
+		assert.equal(decodeActiveEffort(payload), "high");
+		// The model's thinkingLevelMap may only cover extended levels; unmapped efforts fall
+		// to pi-ai's own default branch, which the level inversion mirrors.
+		assert.equal(levelForEffort("high", { thinkingLevelMap: { xhigh: "xhigh", max: "max" } }), "high");
+		assert.equal(levelForEffort("xhigh", { thinkingLevelMap: { xhigh: "xhigh", max: "max" } }), "xhigh");
+		assert.equal(levelForEffort("low", {}), "low");
+		assert.equal(levelForEffort("bogus", {}), undefined);
+		// A capture from this payload resolves the level from the marker, not from getThinkingLevel.
+		const pi = fakePi();
+		const state = fakeState();
+		registerProviderContextCapture(pi as unknown as ExtensionAPI, state);
+		pi.emit("before_provider_request", { payload }, fakeContext({ thinkingLevel: "medium" }));
+		assert.equal(state.providerContextCapture?.captured.thinkingLevel, "high");
+		// Without a trailing marker the ctx-reported level is the fallback.
+		const plain = fakePi();
+		const plainState = fakeState();
+		registerProviderContextCapture(plain as unknown as ExtensionAPI, plainState);
+		plain.emit("before_provider_request", { payload: anthropicPayload() }, fakeContext({ thinkingLevel: "medium" }));
+		assert.equal(plainState.providerContextCapture?.captured.thinkingLevel, "medium");
+	});
+
+	it("round-trips a decoded capture byte-identically through the installed pi-ai serializer", async () => {
+		const payload = managedPayload();
+		const systemPrompt = decodeSystemPrompt(payload);
+		const tools = decodeTools(payload);
+		const messages = decodeMessages(payload, MODEL);
+		assert.ok(systemPrompt && tools && messages);
+		// Managed-effort model, unroutable endpoint: the request fails after the payload is built.
+		const model = {
+			provider: MODEL.provider,
+			id: MODEL.id,
+			api: MODEL.api,
+			baseUrl: "http://127.0.0.1:9",
+			// pi-ai reads modality and reasoning capability off the Model itself.
+			input: ["image"],
+			reasoning: true,
+			contextWindow: 200_000,
+			maxTokens: 32_000,
+			compat: {
+				supportsMidConvoEffort: true,
+				forceAdaptiveThinking: true,
+				supportsEagerToolInputStreaming: true,
+				supportsCacheControlOnTools: true,
+				allowEmptySignature: true,
+			},
+		} as unknown as Parameters<typeof completeSimple>[0];
+		let rebuilt: unknown;
+		try {
+			await completeSimple(model, { systemPrompt, tools, messages }, {
+				apiKey: "test-key",
+				reasoning: "high",
+				signal: AbortSignal.timeout(4000),
+				onPayload: (built: unknown) => {
+					rebuilt = built;
+					return undefined;
+				},
+			});
+		} catch {
+			// connection refused; the built payload was captured before the send
+		}
+		assert.ok(rebuilt, "the installed serializer must build a payload before the failed send");
+		const rebuiltRecord = rebuilt as Record<string, unknown>;
+		// The decisive property: replaying the decoded capture reproduces the parent's
+		// message prefix — synthetic effort markers regenerated at identical positions.
+		assert.deepEqual(canonical(rebuiltRecord.messages), canonical(payload.messages));
+		assert.deepEqual(canonical(rebuiltRecord.system), canonical(payload.system));
+		assert.deepEqual(canonical(rebuiltRecord.tools), canonical(payload.tools));
 	});
 });

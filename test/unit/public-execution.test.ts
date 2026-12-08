@@ -185,10 +185,7 @@ describe("public subagent execution normalization", () => {
 			{ chain: [{ agent: "worker" }] },
 			{ parallel: [{ agent: "worker" }] },
 			{ concurrency: 2 },
-			{ action: "get", chainName: "review-pipeline" },
-			{ action: "create", config: { name: "review-pipeline", steps: [{ agent: "worker" }] } },
 			{ clarify: true, workflowScript: "return 1" },
-			{ resume: "retained-run", workflowScript: "return 1" },
 			{},
 			{ workflowScript: " " },
 			{ workflowScriptPath: " " },
@@ -205,5 +202,39 @@ describe("public subagent execution normalization", () => {
 		] as const) {
 			assert.equal(normalizePublicSubagentExecution(params).ok, false, JSON.stringify(params));
 		}
+	});
+
+	it("rejects chain-era launch shapes with the scripted-workflow guidance", () => {
+		for (const params of [
+			{ tasks: [{ agent: "worker" }] },
+			{ chain: [{ agent: "worker" }] },
+			{ parallel: [{ agent: "worker" }] },
+			{ concurrency: 2 },
+		] as const) {
+			const result = normalizePublicSubagentExecution(params);
+			assert.equal(result.ok, false, JSON.stringify(params));
+			if (!result.ok) assert.match(result.error, /non-empty workflowScript or workflowScriptPath for orchestration/);
+		}
+	});
+
+	it("passes removed chain-era keys through normalization for downstream rejection", () => {
+		// get without an agent and create with a chain-shaped config are rejected
+		// loudly by the executor's management dispatch; a legacy key riding along
+		// an otherwise-valid call is simply forwarded and ignored downstream.
+		assert.deepEqual(normalizePublicSubagentExecution({ action: "get", chainName: "review-pipeline" }), {
+			ok: true, params: { action: "get", chainName: "review-pipeline" },
+		});
+		assert.deepEqual(normalizePublicSubagentExecution({ action: "create", config: { name: "review-pipeline", steps: [{ agent: "worker" }] } }), {
+			ok: true, params: { action: "create", config: { name: "review-pipeline", steps: [{ agent: "worker" }] } },
+		});
+		assert.deepEqual(normalizePublicSubagentExecution({ resume: "retained-run", workflowScript: "return 1" }), {
+			ok: true, params: { resume: "retained-run", workflowScript: "return 1" },
+		});
+		assert.deepEqual(normalizePublicSubagentExecution({ agent: " worker ", task: "work", chainName: "legacy" }), {
+			ok: true, params: { agent: "worker", task: "work", chainName: "legacy", output: true },
+		});
+		assert.deepEqual(normalizePublicSubagentExecution({ action: " list ", chainName: "legacy" }), {
+			ok: true, params: { action: "list", chainName: "legacy" },
+		});
 	});
 });

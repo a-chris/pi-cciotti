@@ -1,21 +1,13 @@
 import { normalizeWorktreeBaseRef } from "../runs/shared/worktree.ts";
 
-export interface PublicSubagentExecutionParams {
+// Only the fields the surviving public guards read. Passthrough fields are
+// forwarded by the spread in normalizePublicSubagentExecution without being
+// named here; the removed chain-era keys are deliberately absent.
+interface PublicExecutionInput {
 	action?: unknown;
-	capabilities?: unknown;
-	mode?: unknown;
-	repo?: unknown;
 	agent?: unknown;
 	task?: unknown;
-	handoffPath?: unknown;
-	step?: unknown;
-	tasks?: unknown;
-	chain?: unknown;
-	parallel?: unknown;
-	concurrency?: unknown;
-	chainDir?: unknown;
-	chainName?: unknown;
-	config?: unknown;
+	output?: unknown;
 	workflow?: unknown;
 	args?: unknown;
 	workflowScript?: unknown;
@@ -27,9 +19,9 @@ export interface PublicSubagentExecutionParams {
 	worktree?: unknown;
 	baseRef?: unknown;
 	async?: unknown;
-	output?: unknown;
-	resume?: unknown;
 	clarify?: unknown;
+	runFanoutBudget?: unknown;
+	runFanoutAdmitted?: unknown;
 	workflowParentRunId?: unknown;
 	workflowKey?: unknown;
 	workflowChildAsyncId?: unknown;
@@ -37,8 +29,6 @@ export interface PublicSubagentExecutionParams {
 	workflowAwaitDetached?: unknown;
 	workflowParentDeadlineAt?: unknown;
 	suppressRoutineResultIntercom?: unknown;
-	runFanoutBudget?: unknown;
-	runFanoutAdmitted?: unknown;
 }
 
 export type PublicSubagentExecutionMode = "workflow" | "management";
@@ -47,7 +37,7 @@ export type PublicSubagentExecutionNormalization<T> =
 	| { ok: true; params: T }
 	| { ok: false; error: string; mode: PublicSubagentExecutionMode };
 
-export function validateWorkflowCapacityOverrides(params: PublicSubagentExecutionParams): string | undefined {
+export function validateWorkflowCapacityOverrides(params: PublicExecutionInput): string | undefined {
 	for (const [name, value] of [
 		["globalConcurrencyLimit", params.globalConcurrencyLimit],
 		["maxSubagentSpawnsPerRun", params.maxSubagentSpawnsPerRun],
@@ -60,7 +50,7 @@ export function validateWorkflowCapacityOverrides(params: PublicSubagentExecutio
  * Enforce the public execution cutover before requests reach the executor.
  * Internal runs.run children and structured owned delegation bypass this boundary.
  */
-export function normalizePublicSubagentExecution<T extends PublicSubagentExecutionParams>(params: T): PublicSubagentExecutionNormalization<T> {
+export function normalizePublicSubagentExecution<T extends PublicExecutionInput>(params: T): PublicSubagentExecutionNormalization<T> {
 	for (const field of ["resource", "resourceProvenance", "workflowResource", "workflowResourceProvenance", "workflowResourcePermit", "resourcePermit", "permit"] as const) {
 		if (Object.hasOwn(params, field) && (params as Record<string, unknown>)[field] !== undefined) {
 			return { ok: false, error: "Public execution does not accept workflow resource provenance or permit fields.", mode: params.action === undefined ? "workflow" : "management" };
@@ -137,19 +127,6 @@ export function normalizePublicSubagentExecution<T extends PublicSubagentExecuti
 	if (params.clarify !== undefined) {
 		return { ok: false, error: "Public workflowScript execution does not support clarify UI.", mode: "workflow" };
 	}
-	const hasUnsupportedTopLevelParams =
-		params.chainName !== undefined ||
-		params.chain !== undefined ||
-		params.tasks !== undefined ||
-		params.parallel !== undefined ||
-		params.concurrency !== undefined ||
-		params.chainDir !== undefined ||
-		params.resume !== undefined ||
-		params.step !== undefined ||
-		(params.config !== undefined && typeof params.config === "object" && !Array.isArray(params.config) && Object.prototype.hasOwnProperty.call(params.config, "steps"));
-	if (hasUnsupportedTopLevelParams) {
-		return { ok: false, error: "Unknown or unsupported top-level parameter. Public execution supports only { agent, task? } for one child, workflow / workflowScript / workflowScriptPath for orchestration, and the current control actions.", mode: normalizedAction ? "management" : "workflow" };
-	}
 	if (normalizedAction !== undefined) {
 		const legacyAction = normalizedAction.toLowerCase();
 		if (legacyAction === "append-step" || legacyAction === "approve-checkpoint" || legacyAction === "reject-checkpoint") {
@@ -159,7 +136,7 @@ export function normalizePublicSubagentExecution<T extends PublicSubagentExecuti
 			return { ok: false, error: "Legacy chain and parallel orchestration was removed. Omit action and pass { agent, task } for one child, or use workflowScript for orchestration.", mode: "workflow" };
 		}
 		if (normalizedAction === "validate") {
-			if (params.agent !== undefined || params.task !== undefined || params.step !== undefined) {
+			if (params.agent !== undefined || params.task !== undefined) {
 				return { ok: false, error: "validate requires workflowScript or workflowScriptPath and does not accept direct agent, task, or step execution fields.", mode: "management" };
 			}
 			if (!hasValidWorkflowInput) {

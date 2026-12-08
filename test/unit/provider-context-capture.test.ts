@@ -1,0 +1,313 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { Message, Tool } from "@earendil-works/pi-ai";
+import { convertToLlm } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { CapturedProviderContext, ProviderContextCaptureSlot, SubagentState, SummaryContextConfig } from "../../src/shared/types.ts";
+import {
+	decodeCacheRetention,
+	decodeSystemPrompt,
+	decodeTools,
+	registerProviderContextCapture,
+	resolveBriefReplay,
+} from "../../src/shared/provider-context-capture.ts";
+
+const OAUTH_PREAMBLE = "You are Claude Code, Anthropic's official CLI for Claude.";
+const PARENT_SESSION = "session-parent";
+
+interface FakeModel {
+	provider: string;
+	id: string;
+	api: string;
+	contextWindow: number;
+	maxTokens: number;
+}
+
+const ANTHROPIC: FakeModel = {
+	provider: "anthropic",
+	id: "claude-sonnet-4-5",
+	api: "anthropic-messages",
+	contextWindow: 200_000,
+	maxTokens: 32_000,
+};
+const OTHER_MODEL: FakeModel = {
+	provider: "openai",
+	id: "gpt-5",
+	api: "openai-completions",
+	contextWindow: 200_000,
+	maxTokens: 32_000,
+};
+
+function fakeContext(options: {
+	model?: FakeModel;
+	sessionId?: string;
+	models?: FakeModel[];
+	thinkingLevel?: string;
+} = {}): ExtensionContext {
+	const model = options.model ?? ANTHROPIC;
+	return {
+		model,
+		modelRegistry: {
+			getAvailable: () => options.models ?? [model],
+			find: (provider: string, id: string) => (provider === model.provider && id === model.id ? model : undefined),
+			getApiKeyAndHeaders: async () => ({ ok: true as const, apiKey: "test-key", headers: undefined, env: undefined }),
+		},
+		// resolveCurrentSessionId prefers getSessionFile; an absent file falls through to getSessionId.
+		sessionManager: { getSessionId: () => options.sessionId ?? PARENT_SESSION, getSessionFile: () => undefined },
+		getThinkingLevel: () => options.thinkingLevel ?? "medium",
+	} as unknown as ExtensionContext;
+}
+
+function anthropicPayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+	return {
+		model: "claude-sonnet-4-5",
+		system: [
+			{ type: "text", text: OAUTH_PREAMBLE, cache_control: { type: "ephemeral" } },
+			{ type: "text", text: "SYSTEM PROMPT", cache_control: { type: "ephemeral" } },
+		],
+		tools: [{
+			name: "Read",
+			description: "Read a file.",
+			input_schema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+			cache_control: { type: "ephemeral" },
+		}],
+		messages: [{ role: "user", content: [{ type: "text", text: "parent turn" }] }],
+		...overrides,
+	};
+}
+
+interface FakePi {
+	handlers: Map<string, (event: unknown, ctx: ExtensionContext) => void>;
+	on(event: string, handler: (event: unknown, ctx: ExtensionContext) => void): void;
+	emit(event: string, payload: unknown, ctx: ExtensionContext): void;
+}
+
+function fakePi(): FakePi {
+	const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => void>();
+	return {
+		handlers,
+		on(event, handler) {
+			handlers.set(event, handler);
+		},
+		emit(event, payload, ctx) {
+			const handler = handlers.get(event);
+			assert.ok(handler, `expected a ${event} handler`);
+			handler(payload, ctx);
+		},
+	};
+}
+
+function fakeState(): SubagentState {
+	return { currentSessionId: PARENT_SESSION } as unknown as SubagentState;
+}
+
+function capturedAt(at: number): ProviderContextCaptureSlot {
+	const captured: CapturedProviderContext = {
+		systemPrompt: "SYSTEM PROMPT",
+		tools: [{ name: "Read", description: "Read a file.", parameters: { type: "object", properties: {}, required: [] } }],
+		messages: [{ role: "user", content: [{ type: "text", text: "parent turn" }], timestamp: 1 }],
+		model: { provider: ANTHROPIC.provider, id: ANTHROPIC.id, api: ANTHROPIC.api },
+		thinkingLevel: "medium",
+		cacheRetention: "long",
+		capturedAt: at,
+	};
+	return { sessionId: PARENT_SESSION, captured };
+}
+
+/** Mirrors anthropic-messages.js convertTools for a plain, non-strict Tool. */
+function reserializeTool(tool: Tool, cacheControl: unknown): Record<string, unknown> {
+	// SAFETY: pi-ai's Tool.parameters is a JSON schema object; only the three legacy keys are serialized.
+	const parameters = tool.parameters as { type?: string; properties?: Record<string, unknown>; required?: string[] };
+	return {
+		name: tool.name,
+		description: tool.description,
+		input_schema: {
+			type: "object",
+			properties: parameters.properties ?? {},
+			required: parameters.required ?? [],
+		},
+		...(cacheControl ? { cache_control: cacheControl } : {}),
+	};
+}
+
+describe("provider context decoders", () => {
+	it("decodes an Anthropic system array without concatenating the OAuth preamble", () => {
+		const payload = anthropicPayload();
+		assert.equal(decodeSystemPrompt(payload), "SYSTEM PROMPT");
+		assert.equal(decodeSystemPrompt({ system: [{ type: "text", text: "SYSTEM PROMPT" }] }), "SYSTEM PROMPT");
+		assert.equal(decodeSystemPrompt({ system: "SYSTEM PROMPT" }), "SYSTEM PROMPT");
+		assert.equal(decodeSystemPrompt({ instructions: "SYSTEM PROMPT" }), "SYSTEM PROMPT");
+	});
+
+	it("returns undefined for system shapes it cannot reverse exactly", () => {
+		assert.equal(decodeSystemPrompt(undefined), undefined);
+		assert.equal(decodeSystemPrompt({}), undefined);
+		assert.equal(decodeSystemPrompt({ system: [{ type: "image", source: "…" }] }), undefined);
+		assert.equal(decodeSystemPrompt({ system: [1] }), undefined);
+	});
+
+	it("round-trips a standard payload tool byte-identically, including OAuth name and key order", () => {
+		const payloadTool = {
+			name: "Read",
+			description: "Read a file.",
+			input_schema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+			cache_control: { type: "ephemeral" },
+		};
+		const decoded = decodeTools({ tools: [payloadTool] });
+		assert.ok(decoded);
+		assert.equal(decoded.length, 1);
+		assert.equal(decoded[0]?.name, "Read", "payload name is reused as-is: toClaudeCodeName is idempotent");
+		assert.equal(JSON.stringify(reserializeTool(decoded[0]!, payloadTool.cache_control)), JSON.stringify(payloadTool));
+		assert.deepEqual(decodeTools({ tools: [] }), []);
+	});
+
+	it("rejects tools whose provider payload cannot round-trip byte-exactly", () => {
+		const base = { name: "read", description: "Read a file.", input_schema: { type: "object", properties: {}, required: [] } };
+		for (const rejected of [
+			{ ...base, eager_input_streaming: true },
+			{ ...base, defer_loading: true },
+			{ ...base, strict: true },
+			{ ...base, input_schema: { ...base.input_schema, $defs: {} } },
+			{ ...base, input_schema: { properties: {}, type: "object", required: [] } },
+			{ ...base, input_schema: { type: "string", properties: {}, required: [] } },
+			{ ...base, input_schema: { type: "object", properties: {}, required: [1] } },
+		]) {
+			assert.equal(decodeTools({ tools: [rejected] }), undefined, `expected rejection for ${JSON.stringify(rejected)}`);
+		}
+		assert.equal(decodeTools({}), undefined);
+		assert.equal(decodeTools({ tools: "nope" }), undefined);
+	});
+
+	it("decodes long retention only from provider markers, never a literal cacheRetention field", () => {
+		assert.equal(decodeCacheRetention(anthropicPayload({ system: [{ type: "text", text: OAUTH_PREAMBLE, cache_control: { type: "ephemeral", ttl: "1h" } }] })), "long");
+		assert.equal(decodeCacheRetention(anthropicPayload()), undefined);
+		assert.equal(decodeCacheRetention({ prompt_cache_retention: "24h" }), "long");
+		assert.equal(decodeCacheRetention({ prompt_cache_retention: "1h" }), undefined);
+		assert.equal(decodeCacheRetention({ cacheRetention: "long" }), undefined);
+		assert.equal(decodeCacheRetention({ messages: [{ content: [{ cache_control: { type: "ephemeral", ttl: "1h" } }] }] }), "long");
+	});
+});
+
+describe("parent-only provider context capture", () => {
+	it("captures the converted messages, system prompt, tools, model and retention", () => {
+		const pi = fakePi();
+		const state = fakeState();
+		registerProviderContextCapture(pi as unknown as ExtensionAPI, state);
+		const agentMessages = [
+			{ role: "user", content: [{ type: "text", text: "parent turn" }], timestamp: 1 },
+			{ role: "bashExecution", customType: "subagent-slash-result", content: [{ type: "text", text: "custom extension message" }], timestamp: 2 },
+		];
+		pi.emit("context", { messages: agentMessages }, fakeContext());
+		pi.emit("before_provider_request", {
+			payload: anthropicPayload({ system: [
+				{ type: "text", text: OAUTH_PREAMBLE, cache_control: { type: "ephemeral", ttl: "1h" } },
+				{ type: "text", text: "SYSTEM PROMPT", cache_control: { type: "ephemeral" } },
+			] }),
+		}, fakeContext());
+		const capture = state.providerContextCapture?.captured;
+		assert.ok(capture);
+		assert.equal(capture.systemPrompt, "SYSTEM PROMPT");
+		assert.equal(capture.tools[0]?.name, "Read");
+		assert.equal(capture.model.provider, ANTHROPIC.provider);
+		assert.equal(capture.model.id, ANTHROPIC.id);
+		assert.equal(capture.model.api, ANTHROPIC.api);
+		assert.equal(capture.thinkingLevel, "medium");
+		assert.equal(capture.cacheRetention, "long");
+		assert.equal(state.providerContextCapture?.sessionId, PARENT_SESSION);
+		assert.ok(Number.isFinite(capture.capturedAt));
+		// The shim's convertToLlm is identity, so pin the property that survives it:
+		// the capture holds exactly what the parent pipeline's conversion produces.
+		assert.deepEqual(capture.messages, convertToLlm(agentMessages as Parameters<typeof convertToLlm>[0]) as Message[]);
+	});
+
+	it("never lets a nested/foreign session overwrite the parent's slot", () => {
+		const pi = fakePi();
+		const state = fakeState();
+		state.providerContextCapture = capturedAt(Date.now());
+		const previous = state.providerContextCapture;
+		registerProviderContextCapture(pi as unknown as ExtensionAPI, state);
+		const foreign = fakeContext({ sessionId: "session-child" });
+		pi.emit("context", { messages: [{ role: "user", content: [{ type: "text", text: "child" }], timestamp: 1 }] }, foreign);
+		pi.emit("before_provider_request", { payload: anthropicPayload({ system: "CHILD SYSTEM" }) }, foreign);
+		assert.equal(state.providerContextCapture, previous);
+	});
+
+	it("leaves the previous slot untouched when a payload is undecodable", () => {
+		const pi = fakePi();
+		const state = fakeState();
+		state.providerContextCapture = capturedAt(Date.now());
+		const previous = state.providerContextCapture;
+		registerProviderContextCapture(pi as unknown as ExtensionAPI, state);
+		const ctx = fakeContext();
+		pi.emit("context", { messages: [{ role: "user", content: [{ type: "text", text: "parent" }], timestamp: 1 }] }, ctx);
+		pi.emit("before_provider_request", { payload: { system: [1], tools: [{ name: "x", description: "x", input_schema: {} }] } }, ctx);
+		assert.equal(state.providerContextCapture, previous);
+	});
+
+	it("invalidates the capture when the selected model changes", () => {
+		const pi = fakePi();
+		const state = fakeState();
+		state.providerContextCapture = capturedAt(Date.now());
+		registerProviderContextCapture(pi as unknown as ExtensionAPI, state);
+		pi.emit("model_select", { model: ANTHROPIC }, fakeContext());
+		assert.ok(state.providerContextCapture, "the same model keeps the prefix");
+		pi.emit("model_select", { model: OTHER_MODEL }, fakeContext());
+		assert.equal(state.providerContextCapture, null);
+	});
+
+	it("invalidates the capture when the thinking level changes", () => {
+		const pi = fakePi();
+		const state = fakeState();
+		state.providerContextCapture = capturedAt(Date.now());
+		registerProviderContextCapture(pi as unknown as ExtensionAPI, state);
+		pi.emit("thinking_level_select", { level: "high", previousLevel: "medium" }, fakeContext());
+		assert.equal(state.providerContextCapture, null);
+	});
+});
+
+describe("brief replay eligibility", () => {
+	const NOW = 1_000_000;
+	const slot = capturedAt(NOW);
+
+	it("echoes the captured prefix verbatim on the happy path", () => {
+		const replay = resolveBriefReplay(fakeContext(), undefined, slot, { now: NOW });
+		assert.ok(replay);
+		assert.equal(replay.systemPrompt, slot.captured.systemPrompt);
+		assert.equal(replay.tools, slot.captured.tools);
+		assert.equal(replay.messages, slot.captured.messages);
+		assert.equal(replay.cacheRetention, "long");
+	});
+
+	it("returns undefined for cacheAware false, a stale capture, or a missing slot", () => {
+		assert.equal(resolveBriefReplay(fakeContext(), { cacheAware: false }, slot, { now: NOW }), undefined);
+		assert.equal(resolveBriefReplay(fakeContext(), undefined, slot, { now: NOW + 300_000 }), undefined);
+		assert.equal(resolveBriefReplay(fakeContext(), undefined, null, { now: NOW }), undefined);
+		assert.equal(resolveBriefReplay(fakeContext(), { cacheAware: true }, slot, { now: NOW })?.systemPrompt, "SYSTEM PROMPT");
+	});
+
+	it("returns undefined for a cross-model brief override and eligible for a matching one", () => {
+		const ctx = fakeContext({ models: [ANTHROPIC, OTHER_MODEL] });
+		assert.equal(resolveBriefReplay(ctx, { model: "openai/gpt-5" }, slot, { now: NOW }), undefined);
+		assert.equal(resolveBriefReplay(ctx, { model: "anthropic/claude-sonnet-4-5" }, slot, { now: NOW })?.systemPrompt, "SYSTEM PROMPT");
+	});
+
+	it("returns undefined for a foreign session or a capture from a different model", () => {
+		assert.equal(resolveBriefReplay(fakeContext(), undefined, { ...slot, sessionId: "session-child" }, { now: NOW }), undefined);
+		assert.equal(resolveBriefReplay(fakeContext(), undefined, {
+			...slot,
+			captured: { ...slot.captured, model: { provider: "openai", id: "gpt-5", api: "openai-completions" } },
+		}, { now: NOW }), undefined);
+	});
+
+	it("returns undefined when the serialized prefix plus output room does not fit the context window", () => {
+		assert.equal(resolveBriefReplay(fakeContext(), undefined, slot, { now: NOW, contextWindow: 100 }), undefined);
+		assert.equal(resolveBriefReplay(fakeContext({ model: { ...ANTHROPIC, contextWindow: 0 } }), undefined, slot, { now: NOW }), undefined);
+		assert.ok(resolveBriefReplay(fakeContext(), undefined, slot, { now: NOW, contextWindow: 200_000 }));
+	});
+
+	it("never throws for an unresolvable model override or unavailable session identity", () => {
+		assert.equal(resolveBriefReplay(fakeContext(), { model: "nonexistent/model" }, slot, { now: NOW }), undefined);
+		const noIdentity = { model: ANTHROPIC, sessionManager: { getSessionId: () => undefined, getSessionFile: () => undefined } } as unknown as ExtensionContext;
+		assert.equal(resolveBriefReplay(noIdentity, undefined as SummaryContextConfig | undefined, slot, { now: NOW }), undefined);
+	});
+});

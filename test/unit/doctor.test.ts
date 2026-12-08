@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import { buildDoctorReport } from "../../src/extension/doctor.ts";
-import type { AgentConfig, ChainConfig } from "../../src/agents/agents.ts";
+import type { AgentConfig } from "../../src/agents/agents.ts";
 import type { SubagentState } from "../../src/shared/types.ts";
 
 function makeState(cwd: string): SubagentState {
@@ -37,16 +37,6 @@ function makeAgent(name: string, source: AgentConfig["source"]): AgentConfig {
 	};
 }
 
-function makeChain(name: string, source: ChainConfig["source"]): ChainConfig {
-	return {
-		name,
-		description: `${name} chain`,
-		source,
-		filePath: `/tmp/${name}.chain.md`,
-		steps: [{ agent: "worker", task: "Work" }],
-	};
-}
-
 describe("buildDoctorReport", () => {
 
 	it("reports the effective source when the run fan-out environment value is invalid", () => {
@@ -60,7 +50,7 @@ describe("buildDoctorReport", () => {
 				state: makeState(root),
 				deps: {
 					isAsyncAvailable: () => true,
-					discoverAgentsAll: () => ({ builtin: [], user: [], project: [], chains: [], userDir: root, projectDir: root, userChainDir: root, projectChainDir: root, userSettingsPath: path.join(root, "user.json"), projectSettingsPath: path.join(root, "project.json") }),
+					discoverAgentsAll: () => ({ builtin: [], user: [], project: [], userDir: root, projectDir: root, userSettingsPath: path.join(root, "user.json"), projectSettingsPath: path.join(root, "project.json") }),
 					discoverAvailableSkills: () => [],
 				},
 			});

@@ -1521,8 +1521,6 @@ export interface AsyncStartedEvent {
 	mode?: SubagentRunMode;
 	agent?: string;
 	agents?: string[];
-	/** Truncated first child task retained for backwards compatibility. */
-	task?: string;
 	/** Workflow-level caller task, falling back to the first child task. */
 	goal?: string;
 	chainStepCount?: number;

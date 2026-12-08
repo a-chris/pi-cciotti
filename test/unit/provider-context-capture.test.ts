@@ -65,9 +65,12 @@ function anthropicPayload(overrides: Record<string, unknown> = {}): Record<strin
 			{ type: "text", text: OAUTH_PREAMBLE, cache_control: { type: "ephemeral" } },
 			{ type: "text", text: "SYSTEM PROMPT", cache_control: { type: "ephemeral" } },
 		],
+		// Exactly what pi-ai emits for Anthropic: `eager_input_streaming: true` on every
+		// tool (anthropic-messages.js:139 defaults the compat flag on, :1279 spreads it).
 		tools: [{
 			name: "Read",
 			description: "Read a file.",
+			eager_input_streaming: true,
 			input_schema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
 			cache_control: { type: "ephemeral" },
 		}],
@@ -114,13 +117,16 @@ function capturedAt(at: number): ProviderContextCaptureSlot {
 	return { sessionId: PARENT_SESSION, captured };
 }
 
-/** Mirrors anthropic-messages.js convertTools for a plain, non-strict Tool. */
+/** Mirrors anthropic-messages.js convertTools for a plain, non-strict Tool under the default compat. */
 function reserializeTool(tool: Tool, cacheControl: unknown): Record<string, unknown> {
 	// SAFETY: pi-ai's Tool.parameters is a JSON schema object; only the three legacy keys are serialized.
 	const parameters = tool.parameters as { type?: string; properties?: Record<string, unknown>; required?: string[] };
 	return {
 		name: tool.name,
 		description: tool.description,
+		// The default `supportsEagerToolInputStreaming` puts this back on every tool, which is
+		// why the decoder may drop it without breaking byte-identity.
+		eager_input_streaming: true,
 		input_schema: {
 			type: "object",
 			properties: parameters.properties ?? {},
@@ -150,6 +156,7 @@ describe("provider context decoders", () => {
 		const payloadTool = {
 			name: "Read",
 			description: "Read a file.",
+			eager_input_streaming: true,
 			input_schema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
 			cache_control: { type: "ephemeral" },
 		};
@@ -161,10 +168,20 @@ describe("provider context decoders", () => {
 		assert.deepEqual(decodeTools({ tools: [] }), []);
 	});
 
+	it("accepts the tool shape pi-ai emits for Anthropic tool streaming", () => {
+		// Regression guard: `eager_input_streaming` is on every real Anthropic tool, so
+		// rejecting it made every stock Claude parent ineligible for replay.
+		const emitted = { name: "read", description: "Read a file.", eager_input_streaming: true, input_schema: { type: "object", properties: {}, required: [] } };
+		const decoded = decodeTools({ tools: [emitted] });
+		assert.ok(decoded, "the real Anthropic tool shape must decode");
+		assert.equal(JSON.stringify(reserializeTool(decoded[0]!, undefined)), JSON.stringify(emitted));
+	});
+
 	it("rejects tools whose provider payload cannot round-trip byte-exactly", () => {
 		const base = { name: "read", description: "Read a file.", input_schema: { type: "object", properties: {}, required: [] } };
 		for (const rejected of [
-			{ ...base, eager_input_streaming: true },
+			// pi-ai only ever spreads `true` here, so any other value cannot be reproduced.
+			{ ...base, eager_input_streaming: false },
 			{ ...base, defer_loading: true },
 			{ ...base, strict: true },
 			{ ...base, input_schema: { ...base.input_schema, $defs: {} } },
@@ -215,6 +232,13 @@ describe("parent-only provider context capture", () => {
 		assert.equal(capture.cacheRetention, "long");
 		assert.equal(state.providerContextCapture?.sessionId, PARENT_SESSION);
 		assert.ok(Number.isFinite(capture.capturedAt));
+		// The defect this pins: a stock Anthropic parent's payload must leave the launch eligible,
+		// otherwise the cache-aware replay silently never engages and every brief previews.
+		const replay = resolveBriefReplay(fakeContext(), undefined, state.providerContextCapture);
+		assert.ok(replay, "a capture from the payload pi-ai actually emits must be replay-eligible");
+		assert.equal(replay.systemPrompt, "SYSTEM PROMPT");
+		assert.equal(replay.tools[0]?.name, "Read");
+		assert.equal(replay.cacheRetention, "long");
 		// The shim's convertToLlm is identity, so pin the property that survives it:
 		// the capture holds exactly what the parent pipeline's conversion produces.
 		assert.deepEqual(capture.messages, convertToLlm(agentMessages as Parameters<typeof convertToLlm>[0]) as Message[]);

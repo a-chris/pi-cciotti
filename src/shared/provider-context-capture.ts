@@ -7,16 +7,19 @@ import { splitKnownThinkingSuffix, toModelInfo } from "./model-info.ts";
 import { resolveCurrentSessionId } from "./session-identity.ts";
 import type { BriefReplayInput, CapturedProviderContext, ProviderContextCaptureSlot, SubagentState, SummaryContextConfig } from "./types.ts";
 
-export type { BriefReplayInput } from "./types.ts";
-
 /** A prefix older than this cannot be assumed to still hit the provider's cache. */
 const CAPTURE_FRESHNESS_MS = 300_000;
 /** Room for the one appended distillation message and the brief's own reply. */
 const REPLAY_HEADROOM_TOKENS = 512;
 /** pi-ai prepends this block itself for Anthropic OAuth; replaying it would double it at token 0. */
 const CLAUDE_CODE_OAUTH_PREAMBLE = "You are Claude Code, Anthropic's official CLI for Claude.";
-/** Tool-level keys pi-ai regenerates from a plain Tool; any other key means the payload cannot round-trip. */
-const REPLAYABLE_TOOL_KEYS = new Set(["name", "description", "input_schema", "cache_control"]);
+/**
+ * Tool-level keys pi-ai regenerates from a plain Tool: `cache_control` from the request's
+ * retention and `eager_input_streaming` from the model's compat, which defaults to on
+ * (anthropic-messages.js:139, :1279), so both are dropped on decode and re-added byte-identically
+ * on replay. Any other key means the payload cannot round-trip.
+ */
+const REPLAYABLE_TOOL_KEYS = new Set(["name", "description", "input_schema", "cache_control", "eager_input_streaming"]);
 /** Bound the recursive retention scan; provider payloads are shallow JSON. */
 const MAX_RETENTION_SCAN_DEPTH = 12;
 
@@ -51,15 +54,20 @@ export function decodeSystemPrompt(payload: unknown): string | undefined {
 /**
  * Reverse-map Anthropic payload tools into pi-ai `Tool`s. Name mapping is
  * identity: pi-ai's `toClaudeCodeName` is idempotent for its own outputs, so
- * reusing the payload name re-serializes byte-identically. Anything the plain
- * `Tool` shape cannot reproduce (streaming flags, strict mode, extra schema
- * keys, a different key order) rejects the whole decode.
+ * reusing the payload name re-serializes byte-identically. Keys pi-ai derives from
+ * the model rather than the Tool (`cache_control`, `eager_input_streaming`) are
+ * tolerated and dropped, because the replay re-serializes through the same
+ * `convertTools` with the same model compat. Anything the plain `Tool` shape cannot
+ * reproduce (deferred tools, strict mode, extra schema keys, a different key order)
+ * rejects the whole decode.
  */
 export function decodeTools(payload: unknown): Tool[] | undefined {
 	if (!isRecord(payload) || !Array.isArray(payload.tools)) return undefined;
 	const tools: Tool[] = [];
 	for (const entry of payload.tools) {
 		if (!isRecord(entry) || Object.keys(entry).some((key) => !REPLAYABLE_TOOL_KEYS.has(key))) return undefined;
+		// pi-ai only ever spreads `true`; any other value is a shape it will not reproduce.
+		if ("eager_input_streaming" in entry && entry.eager_input_streaming !== true) return undefined;
 		if (typeof entry.name !== "string" || !entry.name || typeof entry.description !== "string") return undefined;
 		const schema = entry.input_schema;
 		if (!isRecord(schema)) return undefined;

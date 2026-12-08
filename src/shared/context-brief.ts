@@ -267,6 +267,9 @@ async function generateReplayBrief(input: ContextBriefInput, replay: BriefReplay
 		...(replay.thinkingLevel ? { reasoning: replay.thinkingLevel as ThinkingLevel } : {}),
 		sessionId,
 	});
+	if (process.env.PI_CCIOTTI_BRIEF_DEBUG?.trim()) {
+		console.warn(`[pi-cciotti] context brief agent=${input.agentName} path=replay cacheRead=${response.usage?.cacheRead ?? "n/a"} cacheWrite=${response.usage?.cacheWrite ?? "n/a"} input=${response.usage?.input ?? "n/a"}`);
+	}
 	if (model.api === "anthropic-messages") {
 		const cacheRead = response.usage?.cacheRead ?? 0;
 		if (cacheRead === 0) {
@@ -325,5 +328,8 @@ export async function generateContextBrief(input: ContextBriefInput): Promise<st
 		maxTokens: briefMaxTokens(maxBriefChars, model.maxTokens),
 		signal: input.signal,
 	});
+	if (process.env.PI_CCIOTTI_BRIEF_DEBUG?.trim()) {
+		console.warn(`[pi-cciotti] context brief agent=${input.agentName} path=preview cacheRead=${response.usage?.cacheRead ?? "n/a"} cacheWrite=${response.usage?.cacheWrite ?? "n/a"} input=${response.usage?.input ?? "n/a"}`);
+	}
 	return parseBriefCompletion(response);
 }

@@ -511,6 +511,36 @@ describe("generateContextBrief cache-aware replay", () => {
 		}
 	});
 
+	it("prints the brief's cache usage under PI_CCIOTTI_BRIEF_DEBUG for both paths", async () => {
+		const dir = tempDir("brief-debug-flag");
+		try {
+			process.env.PI_CCIOTTI_BRIEF_DEBUG = "1";
+			const replay = recordingComplete(['{"brief":"Replay."}'], 19_216);
+			const preview = recordingComplete(['{"brief":"Preview."}']);
+			const warnings = await captureWarnings(async () => {
+				await generateContextBrief({
+					sessionFile: writeParentSession(dir),
+					agentName: "planner",
+					ctx: fakeBriefContext("session-uuid", writeParentSession(dir)),
+					replay: replayInput(),
+					complete: replay.complete,
+				});
+				await generateContextBrief({
+					sessionFile: writeParentSession(dir),
+				agentName: "planner",
+					ctx: fakeBriefContext("session-uuid", writeParentSession(dir)),
+					complete: preview.complete,
+				});
+			});
+			assert.equal(warnings.length, 2);
+			assert.match(warnings[0]!, /path=replay cacheRead=19216/);
+			assert.match(warnings[1]!, /path=preview cacheRead=12/);
+		} finally {
+			delete process.env.PI_CCIOTTI_BRIEF_DEBUG;
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("warns when an Anthropic replay reads zero cached input tokens", async () => {
 		const dir = tempDir("brief-replay-cache-miss");
 		try {

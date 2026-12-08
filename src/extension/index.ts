@@ -62,6 +62,7 @@ import { resolveCurrentSubagentCapabilityCeiling } from "../runs/shared/capabili
 import { formatDuration, shortenPath } from "../shared/formatters.ts";
 import { loadConfig, resolveAsyncByDefault } from "./config.ts";
 import { registerPinnedTool } from "./declaration-pinning.ts";
+import { registerProviderContextCapture } from "../shared/provider-context-capture.ts";
 import { SUBAGENT_CONTROL_DESCRIPTION, SUBAGENT_DELEGATION_DESCRIPTION, SUBAGENT_WORKFLOW_DESCRIPTION, buildSubagentToolPromptMetadata } from "./tool-description.ts";
 import { resolveDelegationLevel } from "../policy/delegation-level.ts";
 import { formatWorkflowPreflightSummary, normalizeWorkflowPreflight } from "../workflows/workflow-preflight.ts";
@@ -446,6 +447,8 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			clear: () => {},
 		},
 	};
+	// Parent-only by construction: this registration already returns early under SUBAGENT_CHILD_ENV.
+	registerProviderContextCapture(pi, state);
 	const withLastUiContext = <T>(run: (ctx: ExtensionContext) => T): T | undefined => {
 		const cached = state.lastUiContext;
 		return withCachedUiContext(cached, () => {

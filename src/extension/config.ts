@@ -53,6 +53,9 @@ function validateSummaryContextConfig(value: unknown): void {
 	if (config.maxInputChars !== undefined && (typeof config.maxInputChars !== "number" || !Number.isInteger(config.maxInputChars) || config.maxInputChars <= 0)) {
 		throw new Error("config.summaryContext.maxInputChars must be a positive integer");
 	}
+	if (config.cacheAware !== undefined && typeof config.cacheAware !== "boolean") {
+		throw new Error("config.summaryContext.cacheAware must be a boolean");
+	}
 }
 
 function isValidKeyId(value: string): boolean {

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { getConfigPath, loadConfig } from "../../src/extension/config.ts";
+import { getConfigPath, loadConfig, updateConfig } from "../../src/extension/config.ts";
 import { DEFAULT_FOREGROUND_TIMEOUT_MS, resolveConfigDefaultTimeoutMs, resolveSingleAgentLaunchTimeout } from "../../src/runs/foreground/subagent-executor.ts";
 import { resolveControlConfig } from "../../src/runs/shared/subagent-control.ts";
 import { resolveToolTimeoutMs } from "../../src/runs/shared/tool-timeout.ts";
@@ -45,6 +45,7 @@ describe("M4 config-enriched keys: validated and wired", () => {
 			checkpointBeforeDeadlineMs: 60_000,
 			toolBudget: { soft: 40, hard: 60, block: ["read", "grep"] },
 			control: { enabled: true, needsAttentionAfterMs: 90_000, notifyChannels: ["event"], wakeOnNestedAttention: true },
+			summaryContext: { cacheAware: false },
 		}));
 		const config = loadConfig();
 		assert.equal(config.timeoutMs, 45_000);
@@ -54,6 +55,7 @@ describe("M4 config-enriched keys: validated and wired", () => {
 		assert.equal(config.control?.needsAttentionAfterMs, 90_000);
 		assert.deepEqual(config.control?.notifyChannels, ["event"]);
 		assert.equal(config.control?.wakeOnNestedAttention, true);
+		assert.equal(config.summaryContext?.cacheAware, false);
 	});
 
 	it("rejects a hand-edited value for every enriched key", () => {
@@ -75,6 +77,13 @@ describe("M4 config-enriched keys: validated and wired", () => {
 			writeRawConfig(json);
 			assert.throws(() => loadConfig(), expected, json);
 		}
+	});
+
+	it("rejects a non-boolean summaryContext.cacheAware when the config is written", () => {
+		assert.throws(
+			() => updateConfig(() => ({ summaryContext: { cacheAware: "off" } }) as never),
+			/config\.summaryContext\.cacheAware must be a boolean/,
+		);
 	});
 
 	it("refuses to silently discard an invalid launch default", () => {

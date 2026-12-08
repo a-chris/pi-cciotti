@@ -1,23 +1,33 @@
 import { readFileSync } from "node:fs";
 import { completeSimple } from "@earendil-works/pi-ai/compat";
+import type { CacheRetention, Message, ThinkingLevel } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveModelCandidate } from "../runs/shared/model-resolution.ts";
 import { splitKnownThinkingSuffix, toModelInfo } from "./model-info.ts";
 import { withOpencodeSessionHeaders } from "./opencode-session-headers.ts";
-import type { SummaryContextConfig } from "./types.ts";
+import type { BriefReplayInput, SummaryContextConfig } from "./types.ts";
 
 /** Completion primitive, injectable so tests can observe the request options. */
 export type CompleteSimpleFn = typeof completeSimple;
 
 /** Advisory target for a brief's length. Never enforced: a longer brief is used as-is. */
-const DEFAULT_MAX_BRIEF_CHARS = 16_000;
+export const DEFAULT_MAX_BRIEF_CHARS = 16_000;
 const DEFAULT_MAX_INPUT_CHARS = 100_000;
 /** Worst-case chars-per-token: CJK runs near 1 char/token, English near 4. Over-granting costs nothing; under-granting truncates. */
-const BRIEF_CHARS_PER_TOKEN = 1;
+export const BRIEF_CHARS_PER_TOKEN = 1;
 /** Room for the JSON wrapper around the brief. */
 const BRIEF_TOKEN_OVERHEAD = 256;
 /** Per-message preview keeps a head+tail window around a truncated middle. */
 const PREVIEW_RESERVE_CHARS = 80;
+/** Chars per token for the report-only replay-depth heuristic; low-balled so only
+ * a real plateau (not rounding) trips the warning. */
+const ESTIMATE_CHARS_PER_TOKEN = 4;
+/** Warn when the replay's cache read covers less than this fraction of its prefix. */
+const REPLAY_DEPTH_WARN_RATIO = 0.5;
+/** Small prefixes are not worth a warning: the absolute miss is a few hundred tokens. */
+const REPLAY_DEPTH_WARN_MIN_TOKENS = 1_000;
+/** Output-token headroom for thinking when the replay passes the parent's level. */
+const REPLAY_THINKING_HEADROOM_TOKENS = 8192;
 
 export const DEFAULT_BRIEF_INSTRUCTION =
 	"Distill the current work of the session: task and intent, decisions made, files touched, current state, open questions, constraints, and risks. Be factual and specific, preferring exact file paths, symbol names, and concrete outcomes over generalities.";
@@ -55,6 +65,8 @@ interface ContextBriefInput {
 	signal?: AbortSignal;
 	/** Test seam; defaults to pi-ai's `completeSimple`. */
 	complete?: CompleteSimpleFn;
+	/** Captured parent request prefix; replays the provider prompt cache instead of distilling a preview. */
+	replay?: BriefReplayInput;
 }
 
 /**
@@ -192,15 +204,107 @@ export function briefSystemPrompt(agentName: string, instruction: string, maxBri
 	].join("\n");
 }
 
+/** The one N+1 user message: the shared distillation contract (incl. the injection guard) plus a tool-use ban. */
+function replayDistillPrompt(agentName: string, instruction: string, maxBriefChars: number): string {
+	return [
+		briefSystemPrompt(agentName, instruction, maxBriefChars),
+		"Do not call tools; reply with the JSON brief only.",
+	].join("\n");
+}
+
+/** Shared response contract for both the replay and the preview request. */
+function parseBriefCompletion(response: Awaited<ReturnType<CompleteSimpleFn>>): string {
+	if (response.stopReason === "error" || response.stopReason === "aborted") {
+		throw new Error(`Context brief generation stopped with ${response.stopReason}${response.errorMessage ? `: ${response.errorMessage}` : ""}`);
+	}
+	const text = response.content
+		.flatMap((block) => block.type === "text" ? [block.text] : [])
+		.join("\n")
+		.trim();
+	if (!text) throw new Error("Context brief generation returned no text.");
+	return parseBriefResponse(text);
+}
+
+/**
+ * Replay the parent's captured prefix verbatim with exactly one appended user
+ * message. `sessionId` reproduces the parent's OpenAI-style prompt-cache key by
+ * construction, and the parent's retention is passed through so every
+ * `cache_control` block is unchanged. The parent's thinking level is passed as
+ * `reasoning`: managed-effort models regenerate their synthetic effort markers
+ * from it, which keeps the message prefix byte-identical to the parent's cached
+ * one, and thinking tokens get their own `maxTokens` headroom so the brief's
+ * strict-JSON reply is never cut short.
+ */
+async function generateReplayBrief(input: ContextBriefInput, replay: BriefReplayInput, maxBriefChars: number): Promise<string> {
+	const instruction = input.contextBrief?.trim() || DEFAULT_BRIEF_INSTRUCTION;
+	const { baseModel, provider, id } = resolveBriefModel(input.ctx, input.config);
+	const model = input.ctx.modelRegistry.find(provider, id);
+	if (!model) throw new Error(`Context brief model '${baseModel}' was not found.`);
+	const auth = await input.ctx.modelRegistry.getApiKeyAndHeaders(model);
+	if (auth.ok === false) throw new Error(`Context brief model auth failed for ${baseModel}: ${auth.error}`);
+	const distillMessage: Message = {
+		role: "user",
+		content: [{ type: "text", text: replayDistillPrompt(input.agentName, instruction, maxBriefChars) }],
+		timestamp: Date.now(),
+	};
+	const complete = input.complete ?? completeSimple;
+	const sessionId = input.ctx.sessionManager.getSessionId();
+	const response = await complete(model, {
+		systemPrompt: replay.systemPrompt,
+		tools: replay.tools,
+		messages: [...replay.messages, distillMessage],
+	}, {
+		apiKey: auth.apiKey,
+		// This brief is a detached request: it never rides pi's session path, so
+		// OpenCode's required routing header has to be attached here.
+		headers: withOpencodeSessionHeaders(model, sessionId, auth.headers),
+		env: auth.env,
+		maxTokens: briefMaxTokens(maxBriefChars, model.maxTokens) + (replay.thinkingLevel ? REPLAY_THINKING_HEADROOM_TOKENS : 0),
+		signal: input.signal,
+		// SAFETY: the capture decoder emits only pi-ai's retention vocabulary, or omits it for "short".
+		cacheRetention: replay.cacheRetention as CacheRetention | undefined,
+		// SAFETY: the captured level is a pi thinking-level string; pi-ai maps it to the provider's effort/budget.
+		...(replay.thinkingLevel ? { reasoning: replay.thinkingLevel as ThinkingLevel } : {}),
+		sessionId,
+	});
+	if (process.env.PI_CCIOTTI_BRIEF_DEBUG?.trim()) {
+		console.warn(`[pi-cciotti] context brief agent=${input.agentName} path=replay cacheRead=${response.usage?.cacheRead ?? "n/a"} cacheWrite=${response.usage?.cacheWrite ?? "n/a"} input=${response.usage?.input ?? "n/a"}`);
+	}
+	if (model.api === "anthropic-messages") {
+		const cacheRead = response.usage?.cacheRead ?? 0;
+		if (cacheRead === 0) {
+			console.warn("[pi-cciotti] cache-aware context brief missed the provider prompt cache (cacheRead=0).");
+		} else {
+			// Report-only depth check: a read parked at the system+tools plateau while the
+			// replayed prefix is far larger means the message bytes diverged from the
+			// parent's cached request — the exact failure this capture design exists to prevent.
+			const expected = Math.ceil(JSON.stringify(replay.messages).length / ESTIMATE_CHARS_PER_TOKEN);
+			if (expected >= REPLAY_DEPTH_WARN_MIN_TOKENS && cacheRead < expected * REPLAY_DEPTH_WARN_RATIO) {
+				console.warn(`[pi-cciotti] cache-aware context brief read only ${cacheRead} of ~${expected} replayed prefix tokens; the parent's message-level cache was not hit.`);
+			}
+		}
+	}
+	return parseBriefCompletion(response);
+}
+
 /**
  * Generate a role-directed context brief for a child launch. The child's agent
  * supplies the shaping instruction via `contextBrief`; without one a generic
- * distillation instruction is used. Any failure throws — callers decide the
- * fallback (the summary mode falls back to a fresh launch).
+ * distillation instruction is used. A replay failure retries once on the
+ * bounded-preview path; if that also fails the error propagates and the caller
+ * decides the fallback (the summary mode falls back to a fresh launch).
  */
 export async function generateContextBrief(input: ContextBriefInput): Promise<string> {
 	const maxBriefChars = input.config?.maxBriefChars ?? DEFAULT_MAX_BRIEF_CHARS;
 	const maxInputChars = input.config?.maxInputChars ?? DEFAULT_MAX_INPUT_CHARS;
+	if (input.replay) {
+		try {
+			return await generateReplayBrief(input, input.replay, maxBriefChars);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			console.warn(`[pi-cciotti] cache-aware context brief failed for agent '${input.agentName}'; retrying with the bounded preview: ${message}`);
+		}
+	}
 	const entries = parseSessionEntries(input.sessionFile);
 	const preview = collectSessionPreview(entries, maxInputChars);
 	if (!preview.trim()) throw new Error("Parent session has no narratable text to distill into a context brief.");
@@ -224,13 +328,8 @@ export async function generateContextBrief(input: ContextBriefInput): Promise<st
 		maxTokens: briefMaxTokens(maxBriefChars, model.maxTokens),
 		signal: input.signal,
 	});
-	if (response.stopReason === "error" || response.stopReason === "aborted") {
-		throw new Error(`Context brief generation stopped with ${response.stopReason}${response.errorMessage ? `: ${response.errorMessage}` : ""}`);
+	if (process.env.PI_CCIOTTI_BRIEF_DEBUG?.trim()) {
+		console.warn(`[pi-cciotti] context brief agent=${input.agentName} path=preview cacheRead=${response.usage?.cacheRead ?? "n/a"} cacheWrite=${response.usage?.cacheWrite ?? "n/a"} input=${response.usage?.input ?? "n/a"}`);
 	}
-	const text = response.content
-		.flatMap((block) => block.type === "text" ? [block.text] : [])
-		.join("\n")
-		.trim();
-	if (!text) throw new Error("Context brief generation returned no text.");
-	return parseBriefResponse(text);
+	return parseBriefCompletion(response);
 }

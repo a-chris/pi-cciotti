@@ -61,7 +61,6 @@
   "test/unit/declaration-pinning-session-manager-shape.test.ts": 1,
   "test/unit/default-extensions.test.ts": 1,
   "test/unit/delegation-api.test.ts": 3,
-  "test/unit/doctor.test.ts": 2,
   "test/unit/ensure-accessible-dir.test.ts": 4,
   "test/unit/extension-bindings.test.ts": 3,
   "test/unit/fleet-status.test.ts": 17,

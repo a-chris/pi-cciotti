@@ -231,11 +231,6 @@ export const RpcStopParams = Type.Object({
 	childId: Type.Optional(Type.String()),
 }, { additionalProperties: false });
 
-export const RpcManageParams = Type.Object({
-	action: Type.String(),
-	id: Type.Optional(Type.String()),
-}, { additionalProperties: false });
-
 // ---------------------------------------------------------------------------
 // Model-facing facade schemas: three small tools replace the single flat
 // surface. Each is a plain object literal with its own facade-layer description.

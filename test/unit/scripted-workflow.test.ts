@@ -291,13 +291,65 @@ describe("scripted workflow runtime", () => {
 			"timeoutMs: 1000",
 			"toolBudget: { tokens: 1000 }",
 			'baseRef: "HEAD"',
-			'isolation: "none"',
 			'outputMode: "text"',
+			'phase: "Map"',
+			"index: 0",
+			'gate: "npm test"',
+			"toolTimeoutMs: 1000",
+			"maxRuntimeMs: 2000",
+			"checkpointBeforeDeadlineMs: 100",
+			'resume: "retained-run"',
+			'extensionBindings: { "ext/1": { role: "coder" } }',
+			"control: { enabled: false }",
+			"capabilityCeiling: { version: 1 }",
 		].join(",\n  ");
 		assert.deepEqual(validateWorkflowScript(`return runs.run("child", {\n  ${closedFields}\n});`), { ok: true, errors: [] });
 		assert.deepEqual(validateWorkflowScript(`return runs.all([{ key: "child", ${closedFields} }]);`), { ok: true, errors: [] });
 		assert.deepEqual(validateWorkflowScript(`const extra = args.extra; return runs.run("child", { agent: "worker", task: "Check", ...extra });`), { ok: true, errors: [] });
 		assert.deepEqual(validateWorkflowScript(`return runs.all(args.items.map((item) => ({ key: item.key, agent: "worker", task: "Check", ...item })));`), { ok: true, errors: [] });
+	});
+
+	it("rejects statically named unknown child fields with the closed set", () => {
+		for (const call of ["run", "all"] as const) {
+			const owner = call === "run" ? "runs.run" : "runs.all item";
+			for (const [fields, expected] of [
+				['isolation: "none"', "isolation"],
+				['isolation: "none", agentScope: "both"', "isolation, agentScope"],
+				["unknownField: true", "unknownField"],
+			] as const) {
+				const script = childPolicyScript(call, fields);
+				const result = validateWorkflowScript(script);
+				assert.equal(result.ok, false, script);
+				assert.equal(result.errors.length, 1, script);
+				assert.equal(result.errors[0]?.line, 3, script);
+				assert.ok(result.errors[0]!.message.startsWith(`${owner} does not accept ${expected} on a workflow child: accepted child fields are agent, task,`), result.errors[0]!.message);
+				assert.match(result.errors[0]!.message, /, capabilityCeiling\.$/);
+			}
+		}
+	});
+
+	it("rejects unknown child fields at runtime on both call surfaces", async () => {
+		const scripts = [
+			`const extra = args.extra; return runs.run("child", { agent: "worker", task: "Check", ...extra });`,
+			`return runs.all(args.items.map((item) => ({ key: item.key, agent: "worker", task: "Check", ...item })));`,
+			`return runs.run("child", { agent: "worker", task: "Check", isolation: "none" });`,
+			`return runs.all([{ key: "child", agent: "worker", task: "Check", agentScope: "both" }]);`,
+		];
+		for (const script of scripts) {
+			let launched = false;
+			await assert.rejects(
+				runWorkflowScript({
+					script,
+					args: { extra: { isolation: "none" }, items: [{ key: "child", agentScope: "both" }] },
+					async launch(key) { launched = true; return { key, ok: true, output: "unexpected", artifactPaths: [] }; },
+					async status(key) { return { key, ok: true, output: "ok", artifactPaths: [] }; },
+				}),
+				(error: unknown) => error instanceof WorkflowScriptError
+					&& /(?:runs\.run|runs\.all item \d+) does not accept (?:isolation|agentScope) on a workflow child: accepted child fields are agent, task,.*, capabilityCeiling\./.test(error.message),
+				script,
+			);
+			assert.equal(launched, false, script);
+		}
 	});
 
 	it("rejects agent-owned policy overrides at runtime on both call surfaces", async () => {
@@ -329,7 +381,7 @@ describe("scripted workflow runtime", () => {
 	it("launches a workflow child carrying the closed field set", async () => {
 		const launches: Record<string, unknown>[] = [];
 		const result = await runWorkflowScript({
-			script: `return runs.run("child", { agent: "worker", task: "Check", cwd: "/tmp", async: false, output: "out.md", worktree: false, prequel: "Current state", reads: ["src/a.ts"], acceptance: { verify: "tests pass" }, outputSchema: { type: "object" }, timeoutMs: 1000, toolBudget: { tokens: 1000 }, baseRef: "HEAD", isolation: "none", outputMode: "text" });`,
+			script: `return runs.run("child", { agent: "worker", task: "Check", cwd: "/tmp", async: false, output: "out.md", worktree: false, prequel: "Current state", reads: ["src/a.ts"], acceptance: { verify: "tests pass" }, outputSchema: { type: "object" }, timeoutMs: 1000, toolBudget: { tokens: 1000 }, baseRef: "HEAD", outputMode: "text" });`,
 			async launch(key, params) { launches.push(params); return { key, ok: true, output: "done", artifactPaths: [] }; },
 			async status(key) { return { key, ok: true, output: "ok", artifactPaths: [] }; },
 		});

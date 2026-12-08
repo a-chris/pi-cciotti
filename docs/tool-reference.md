@@ -53,18 +53,18 @@ The host resolves the script and authority internally and records bounded proven
 
 | Param | Type | Default | Available on | Description |
 |-------|------|---------|--------------|-------------|
-| `task` | string | agent default | `subagent_delegation` | The child's task. Required; `agent` names the agent that runs it. |
-| `agent` | string | required for `subagent` | `subagent_delegation`, `subagent_control` | Named agent: the child to delegate to, or the agent to inspect with `get` / `models`. There is no default agent — name one (`subagent_control({ action: "list" })` prints the names). |
-| `prequel` | string | - | `subagent_delegation` | Model-authored summary of the conversation that led here. Consumed when the agent resolves to `fork` or `summary` context; ignored for `fresh`. |
-| `reads` | string[] | agent `defaultReads` | `subagent_delegation` | Plain list of file paths the child should read, composed with the agent's declared defaults. |
-| `cwd` | string | runtime cwd | `subagent_delegation` | Override the child's working directory. |
+| `task` | string | agent default | `subagent` | The child's task. Required; `agent` names the agent that runs it. |
+| `agent` | string | required for `subagent` | `subagent`, `subagent_control` | Named agent: the child to delegate to, or the agent to inspect with `get` / `models`. There is no default agent — name one (`subagent_control({ action: "list" })` prints the names). |
+| `prequel` | string | - | `subagent` | Model-authored summary of the conversation that led here. Consumed when the agent resolves to `fork` or `summary` context; ignored for `fresh`. |
+| `reads` | string[] | agent `defaultReads` | `subagent` | Plain list of file paths the child should read, composed with the agent's declared defaults. |
+| `cwd` | string | runtime cwd | `subagent` | Override the child's working directory. |
 | `workflow` | string | - | `subagent_workflow` | Package-owned named workflow resource (`review`, `run-ci`, `perl`, `perla`) with bounded `args`. |
 | `source` | string \| `{ path }` | - | `subagent_workflow` | Inline JavaScript statement body, or `{ path }` to load the same body from a file. Mutually exclusive with `workflow`. |
 | `args` | object | `{}` | `subagent_workflow` | Bounded plain-JSON args for the script; deep-frozen for the script body. |
 | `baseRef` | string | `HEAD` | `subagent_workflow` | `HEAD` or a supported named ref such as `refs/heads/release`, `refs/tags/v1`, or `origin/main`. Full 40/64-character commit IDs and revision expressions such as `HEAD~1` are unsupported. |
-| `async` | boolean | background | `subagent_delegation`, `subagent_workflow` | Background execution. **An omitted `async` is background by default** — for delegation it resolves call param → the agent's `defaultAsync` → `asyncByDefault` (which is `true` unless config sets it `false`); workflows are background unless `async:false`. `async:false` blocks the parent until completion. A local foreground child runs inside the parent Pi process and never loads the parent's ambient extensions, but it does inherit the providers those extensions registered. Agents that need MCP tools (`mcpDirectTools`, or MCP tools from an ambient adapter such as pi-mcp-adapter) must run as background children, which load them inside the detached runner process. |
-| `worktree` | boolean | - | `subagent_delegation`, `subagent_workflow` | Run the child in a managed Git worktree instead of the shared cwd. |
-| `output` | string \| boolean | `true` | `subagent_delegation` | Bind durable child output: a path, or `false` to withhold it. |
+| `async` | boolean | background | `subagent`, `subagent_workflow` | Background execution. **An omitted `async` is background by default** — for delegation it resolves call param → the agent's `defaultAsync` → `asyncByDefault` (which is `true` unless config sets it `false`); workflows are background unless `async:false`. `async:false` blocks the parent until completion. A local foreground child runs inside the parent Pi process and never loads the parent's ambient extensions, but it does inherit the providers those extensions registered. Agents that need MCP tools (`mcpDirectTools`, or MCP tools from an ambient adapter such as pi-mcp-adapter) must run as background children, which load them inside the detached runner process. |
+| `worktree` | boolean | - | `subagent`, `subagent_workflow` | Run the child in a managed Git worktree instead of the shared cwd. |
+| `output` | string \| boolean | `true` | `subagent` | Bind durable child output: a path, or `false` to withhold it. |
 | `action` | string | `status` | `subagent_control` | One of `status`, `resume`, `steer`, `stop`, `interrupt`, `list`, `get`, `models`, `guide`, `mission.create`. Anything else is rejected by the tool schema. |
 | `id` | string | - | `subagent_control`, `bg_wait` | Run id or id prefix for run-targeting actions. |
 | `message` | string | - | `subagent_control` | Guidance for `steer`, follow-up text for `resume`. |

@@ -430,10 +430,20 @@ describe("launch and RPC param surfaces", { skip: !schemasAvailable ? "typebox n
 	// validateRunCall (src/workflows/scripted-workflow.ts) plus the child launch path.
 	const workflowChildKeys = [
 		"agent", "task", "cwd", "output", "outputMode", "reads",
-		"model", "fast", "skill", "outputSchema", "acceptance", "toolBudget",
+		"outputSchema", "acceptance", "toolBudget",
 		"toolTimeoutMs", "timeoutMs", "maxRuntimeMs", "checkpointBeforeDeadlineMs",
-		"context", "worktree", "baseRef", "gate", "extensionBindings",
+		"worktree", "baseRef", "gate", "extensionBindings",
 	];
+
+	// Agent-resolution internals on SubagentLaunchParams (set by
+	// src/slash/prompt-workflows.ts:226-229 when building a prompt-workflow child),
+	// deliberately unreachable from the model-facing facade and every RPC allowlist.
+	// Per-child rejection is enforced by AGENT_OWNED_CHILD_KEYS in
+	// src/workflows/scripted-workflow.ts and covered by
+	// test/unit/scripted-workflow.test.ts ("rejects literal child overrides of
+	// agent-owned policy…", "rejects agent-owned policy overrides at runtime…")
+	// and test/integration/single-execution.part-1.test.ts:475.
+	const agentOwnedLaunchKeys = ["model", "fast", "skill", "context"];
 
 	// The reviewed RPC allowlists, written literally. A key added to one of these schemas must
 	// also be added here, so an unreviewed widening of the RPC surface fails instead of passing.
@@ -470,10 +480,25 @@ describe("launch and RPC param surfaces", { skip: !schemasAvailable ? "typebox n
 		]);
 		const rpcKeys = new Set(rpcSurface.flatMap(([, keys]) => keys));
 		const reachable = new Set([...facadeKeys, ...rpcKeys, ...workflowChildKeys]);
+		const agentOwned = launchKeys.filter((key) => agentOwnedLaunchKeys.includes(key)).sort();
+		assert.deepEqual(agentOwnedLaunchKeys, ["model", "fast", "skill", "context"], "agentOwnedLaunchKeys is the reviewed list of agent-owned launch internals");
+		assert.deepEqual(agentOwned, [...agentOwnedLaunchKeys].sort(), "the four agent-owned launch internals must remain on SubagentLaunchParams");
 		const unreachable = launchKeys.filter((key) => !reachable.has(key)).sort();
-		assert.deepEqual(unreachable, [], "every launch key must be reachable from a facade, an RPC allowlist, or a workflow child");
+		assert.deepEqual(unreachable, agentOwned, "every launch key is either reachable from a facade, an RPC allowlist, or a workflow child, or is one of the four agent-owned launch internals");
 		for (const key of workflowChildKeys) {
 			assert.ok(launchKeys.includes(key), "workflow-child key " + key + " should exist on SubagentLaunchParams");
+		}
+	});
+
+	it("keeps agent-owned launch internals off the workflow child and RPC surfaces", () => {
+		for (const key of agentOwnedLaunchKeys) {
+			assert.ok(propertyKeys(schemas.SubagentLaunchParams).includes(key), key + " should remain an agent-resolution internal on SubagentLaunchParams");
+			assert.ok(!workflowChildKeys.includes(key), key + " must not be reachable from a workflow child");
+		}
+		for (const [name, schema] of rpcSchemas) {
+			const keys = new Set(propertyKeys(schema));
+			const leaked = agentOwnedLaunchKeys.filter((key) => keys.has(key)).sort();
+			assert.deepEqual(leaked, [], name + " must not accept agent-owned launch internals");
 		}
 	});
 

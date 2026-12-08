@@ -127,7 +127,7 @@ Every method validates `params` against its own allowlist and rejects any unknow
 - `manage`: `action`, `id`.
 - `ping`: no params.
 
-Per-call policy fields (`model`, `context`, `skill`, `fast`, `outputSchema`, `acceptance`, `toolBudget`, `toolTimeoutMs`, `maxRuntimeMs`, `checkpointBeforeDeadlineMs`) are deliberately not accepted by RPC `spawn`: policy rides with the agent and configuration, not the call. A `workflowScript` child may still set them on its own `runs.run`/`runs.all` item.
+Per-call policy fields (`model`, `context`, `skill`, `fast`, `outputSchema`, `acceptance`, `toolBudget`, `toolTimeoutMs`, `maxRuntimeMs`, `checkpointBeforeDeadlineMs`) are deliberately not accepted by RPC `spawn`: policy rides with the agent and configuration, not the call. A `workflowScript` child may still set `outputSchema`, `acceptance`, `toolBudget`, `toolTimeoutMs`, `timeoutMs`, `maxRuntimeMs`, and `checkpointBeforeDeadlineMs` on its own `runs.run`/`runs.all` item; `model`, `context`, `skill`, and `fast` are agent-owned policy declared on the agent definition and are rejected per child.
 
 Method notes:
 

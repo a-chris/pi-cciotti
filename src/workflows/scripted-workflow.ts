@@ -394,6 +394,22 @@ function describeGateAcceptanceConflict(gate, acceptance) {
 // definition, so static validation and validateRunCall both reject them.
 const AGENT_OWNED_CHILD_KEYS = ["context", "model", "skill", "fast"];
 
+// Closed set of fields a runs.run/runs.all child may set. Duplicated in the
+// static validator (like AGENT_OWNED_CHILD_KEYS) because that half runs outside
+// WORKER_SOURCE. Unknown fields would otherwise ride the ...childParams spread
+// in prepareWorkflowLaunchParams without ever being consumed. control and
+// capabilityCeiling stay because the launch path consumes them and in-repo
+// callers set them per child.
+const ALLOWED_CHILD_FIELDS = ["agent", "task", "label", "phase", "index", "cwd", "async", "output", "outputMode", "reads", "prequel", "outputSchema", "acceptance", "gate", "toolBudget", "toolTimeoutMs", "timeoutMs", "maxRuntimeMs", "checkpointBeforeDeadlineMs", "worktree", "baseRef", "resume", "extensionBindings", "control", "capabilityCeiling"];
+
+function unsupportedChildFieldMessage(owner, fields) {
+  return owner + " does not accept " + fields.join(", ") + " on a workflow child: accepted child fields are " + ALLOWED_CHILD_FIELDS.join(", ") + ".";
+}
+
+function unsupportedChildFields(params) {
+  return Object.keys(params).filter((field) => !ALLOWED_CHILD_FIELDS.includes(field));
+}
+
 function agentOwnedChildKeyMessage(owner, keys) {
   return owner + " does not accept " + keys.join(", ") + " per child: " + AGENT_OWNED_CHILD_KEYS.join(", ") + " are agent-owned policy declared on the agent definition and cannot be set on a workflow child.";
 }
@@ -413,6 +429,8 @@ function validateRunCall(key, params, label, fingerprints) {
   if (Object.prototype.hasOwnProperty.call(params, "clarify")) throw new Error(label + " does not support clarify UI.");
   const agentOwnedKeys = agentOwnedChildKeys(params);
   if (agentOwnedKeys.length) throw new Error(agentOwnedChildKeyMessage(label, agentOwnedKeys));
+  const unknownFields = unsupportedChildFields(params);
+  if (unknownFields.length) throw new Error(unsupportedChildFieldMessage(label, unknownFields));
   if (params.worktree !== undefined && typeof params.worktree !== "boolean") throw new Error(label + " worktree must be true or false.");
   if (params.baseRef !== undefined && (typeof params.baseRef !== "string" || !validGitRef(params.baseRef))) throw new Error(label + " baseRef must be a valid Git ref: use HEAD or a supported named ref (for example, refs/heads/main). Full 40/64-character commit IDs and revision expressions are unsupported.");
   if (params.gate !== undefined && (typeof params.gate !== "string" || !params.gate.trim())) throw new Error(label + " gate must be a non-empty command string.");
@@ -1373,8 +1391,39 @@ function validateStaticBaseRef(params: AstNode, owner: string): WorkflowScriptVa
 // validGitRef) because static validation runs outside WORKER_SOURCE.
 const AGENT_OWNED_CHILD_KEYS = ["context", "model", "skill", "fast"];
 
+// Closed child field set, duplicated from WORKER_SOURCE for the same reason.
+// The static walk also sees `key` on runs.all item literals, which the runtime
+// strips before validateRunCall; it is not part of the documented closed set.
+const ALLOWED_CHILD_FIELDS = ["agent", "task", "label", "phase", "index", "cwd", "async", "output", "outputMode", "reads", "prequel", "outputSchema", "acceptance", "gate", "toolBudget", "toolTimeoutMs", "timeoutMs", "maxRuntimeMs", "checkpointBeforeDeadlineMs", "worktree", "baseRef", "resume", "extensionBindings", "control", "capabilityCeiling"];
+const STATIC_ALLOWED_CHILD_FIELDS = [...ALLOWED_CHILD_FIELDS, "key"];
+
+// Keys with their own dedicated diagnostics are left to those checks so their
+// messages and locations stay unchanged.
+const DIAGNOSED_CHILD_FIELDS = [...AGENT_OWNED_CHILD_KEYS, "action", "workflowScript", "globalConcurrencyLimit", "maxSubagentSpawnsPerRun", "tasks", "parallel", "concurrency", "clarify"];
+
+function unsupportedChildFieldMessage(owner: string, fields: string[]): string {
+	return owner + " does not accept " + fields.join(", ") + " on a workflow child: accepted child fields are " + ALLOWED_CHILD_FIELDS.join(", ") + ".";
+}
+
 function agentOwnedChildKeyMessage(owner: string, keys: string[]): string {
 	return owner + " does not accept " + keys.join(", ") + " per child: " + AGENT_OWNED_CHILD_KEYS.join(", ") + " are agent-owned policy declared on the agent definition and cannot be set on a workflow child.";
+}
+
+// Reject statically named fields outside the closed child set. Dynamic
+// construction (spreads, computed keys) is left to the validateRunCall backstop.
+function validateStaticChildFieldKeys(params: AstNode, owner: string): WorkflowScriptValidationError[] {
+	if (params.type !== "ObjectExpression" || !Array.isArray(params.properties)) return [];
+	const offending: string[] = [];
+	let locationNode: AstNode | undefined;
+	for (const property of params.properties) {
+		if (!astNode(property) || property.type !== "Property" || (property.kind !== "init" && property.kind !== "get" && property.kind !== "set")) continue;
+		const key = staticPropertyKey(property);
+		if (key === undefined || STATIC_ALLOWED_CHILD_FIELDS.includes(key) || DIAGNOSED_CHILD_FIELDS.includes(key) || offending.includes(key)) continue;
+		offending.push(key);
+		if (!locationNode) locationNode = astNode(property.value) ? property.value : astNode(property.key) ? property.key : undefined;
+	}
+	if (!offending.length || !locationNode) return [];
+	return [{ message: unsupportedChildFieldMessage(owner, offending), ...nodeLocation(locationNode) }];
 }
 
 // Reject agent-owned policy keys that are statically decidable in a child params
@@ -1552,6 +1601,7 @@ export function validateWorkflowScript(script: string, options: WorkflowScriptVa
 			if (astNode(args[1])) {
 				errors.push(...validateStaticBaseRef(args[1], "runs.run"));
 				errors.push(...validateStaticChildPolicyKeys(args[1], "runs.run"));
+				errors.push(...validateStaticChildFieldKeys(args[1], "runs.run"));
 				const message = definitelyNonJson(args[1]);
 				if (message) errors.push({ message: `runs.run params are invalid: ${message}.`, ...nodeLocation(args[1]) });
 			}
@@ -1563,6 +1613,7 @@ export function validateWorkflowScript(script: string, options: WorkflowScriptVa
 				for (const item of args[0].elements) if (astNode(item)) {
 					errors.push(...validateStaticBaseRef(item, "runs.all item"));
 					errors.push(...validateStaticChildPolicyKeys(item, "runs.all item"));
+					errors.push(...validateStaticChildFieldKeys(item, "runs.all item"));
 					const message = definitelyNonJson(item);
 					if (message) errors.push({ message: `runs.all item params are invalid: ${message}.`, ...nodeLocation(item) });
 				}

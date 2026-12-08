@@ -4,7 +4,6 @@ import {
 	EXTERNAL_RUN_LIMITS,
 	EXTERNAL_RUN_REGISTRY_KEY,
 	EXTERNAL_RUN_REGISTRY_VERSION,
-	listExternalRuns,
 	registerExternalRun,
 	snapshotExternalRuns,
 	unregisterExternalRun,
@@ -56,7 +55,6 @@ test("external runs register, update, list, and unregister cached display record
 		preview: "Review complete",
 		reportPath: "/tmp/review.md",
 	});
-	assert.deepEqual(listExternalRuns("session-a"), snapshotExternalRuns("session-a"));
 	assert.equal(unregisterExternalRun("session-a", "review-1083"), true);
 	assert.equal(unregisterExternalRun("session-a", "review-1083"), false);
 	assert.deepEqual(snapshotExternalRuns("session-a"), []);

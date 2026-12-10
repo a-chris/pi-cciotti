@@ -4,7 +4,7 @@
 
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Message } from "@earendil-works/pi-ai";
+import type { Message, Tool } from "@earendil-works/pi-ai";
 import type { AgentConfig } from "../agents/agents.ts";
 import type { FSWatcher } from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -2056,6 +2056,8 @@ export interface SubagentState {
 	retainedForegroundNestedRoutes?: Map<string, NestedRouteInfo>;
 	/** Last valid parent session model observed for this session; used when continuation contexts omit ctx.model. */
 	lastParentModel?: { provider: string; id: string };
+	/** Last decodable parent provider request; replayed by cache-aware context briefs when eligible. */
+	providerContextCapture?: ProviderContextCaptureSlot | null;
 	subagentInProgress?: boolean;
 	subagentSpawns?: {
 		sessionId: string | null;
@@ -2306,6 +2308,46 @@ export interface SummaryContextConfig {
 	maxBriefChars?: number;
 	/** Maximum session-history characters fed to the brief generator; defaults to 100000. */
 	maxInputChars?: number;
+	/** Reuse the parent's provider prompt cache for brief generation when the brief model is the parent's own model. Default true. */
+	cacheAware?: boolean;
+}
+
+/**
+ * Data-only snapshot of the parent's outgoing provider request. Held on the
+ * extension state so the brief generator can replay its prefix without importing
+ * the capture logic (and without an import cycle).
+ */
+export interface CapturedProviderContext {
+	/** Final post-extension-chain system prompt, before any Anthropic OAuth preamble. */
+	systemPrompt: string;
+	/** Provider-level tools reverse-mapped from the sent payload. */
+	tools: Tool[];
+	/** Provider-level messages reverse-mapped from the sent payload. */
+	messages: Message[];
+	model: { provider: string; id: string; api: string };
+	thinkingLevel?: string;
+	/** pi-ai retention vocabulary; omitted means the provider default ("short"). */
+	cacheRetention?: string;
+	/** Epoch ms; bounds how long a captured prefix may be reused. */
+	capturedAt: number;
+}
+
+/** One last-request slot, scoped to the session that produced it. */
+export interface ProviderContextCaptureSlot {
+	sessionId: string;
+	captured: CapturedProviderContext;
+}
+
+/** The captured prefix handed to generateContextBrief for a replay attempt. */
+export interface BriefReplayInput {
+	systemPrompt: string;
+	tools: Tool[];
+	messages: Message[];
+	/** Parent's thinking level, replayed as `reasoning` so pi-ai regenerates the
+	 * request's thinking configuration and any managed-effort system messages. */
+	thinkingLevel?: string;
+	/** Parent request's long-retention marker, passed through verbatim. */
+	cacheRetention?: string;
 }
 
 export interface ActiveAsyncCapacityConfig {

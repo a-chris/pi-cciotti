@@ -125,6 +125,7 @@ import {
 import {
 	type AgentProgress,
 	type AsyncJobState,
+	type BriefReplayInput,
 	type AsyncStatus,
 	type AcceptanceInput,
 	type ArtifactConfig,
@@ -167,6 +168,7 @@ import {
 	type SteeringTargetState,
 } from "../../shared/types.ts";
 import { generateContextBrief, wrapPrequelTask, wrapSummaryTask } from "../../shared/context-brief.ts";
+import { resolveBriefReplay } from "../../shared/provider-context-capture.ts";
 import { deriveChildSessionName } from "../../shared/child-session-name.ts";
 
 const DESTRUCTIVE_MANAGEMENT_ACTIONS = new Set(["delete", "eject", "disable", "reset", "worktree.discard", "refine.rollback", "inspector.close", "project.close", "stop", "interrupt"]);
@@ -2265,10 +2267,13 @@ async function loadSummaryBriefsForLaunch(input: {
 	config: ExtensionConfig;
 	agents: AgentConfig[];
 	signal?: AbortSignal;
+	/** One captured parent prefix shared by every summary-resolved agent in this launch. */
+	replay?: BriefReplayInput;
 }): Promise<Map<string, string>> {
 	const briefs = new Map<string, string>();
 	const parentSessionFile = input.ctx.sessionManager.getSessionFile?.() ?? undefined;
-	if (!parentSessionFile || !fs.existsSync(parentSessionFile)) {
+	// A replay needs no session file; the bounded preview (its retry path) does.
+	if (!input.replay && (!parentSessionFile || !fs.existsSync(parentSessionFile))) {
 		for (const agentName of new Set(input.agentNames)) {
 			if (shouldSummaryAgent(input.contextPolicy, agentName)) {
 				console.warn(`[pi-cciotti] summary context requested for agent '${agentName}' but no persisted parent session is available; launching fresh.`);
@@ -2282,12 +2287,13 @@ async function loadSummaryBriefsForLaunch(input: {
 		seen.add(agentName);
 		try {
 			const brief = await generateContextBrief({
-				sessionFile: parentSessionFile,
+				sessionFile: parentSessionFile ?? "",
 				agentName,
 				contextBrief: input.agents.find((agent) => agent.name === agentName)?.contextBrief,
 				config: input.config.summaryContext,
 				ctx: input.ctx,
 				signal: input.signal,
+				...(input.replay ? { replay: input.replay } : {}),
 			});
 			briefs.set(agentName, brief);
 		} catch (error) {
@@ -5703,6 +5709,8 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		// generation failure falls back to a fresh launch with a warning and never
 		// aborts the run. Children whose brief could not be produced resolve to fresh.
 		if (contextPolicy.usesSummary) {
+			// Resolve once per launch: N summary-resolved agents replay the same prefix, differing only in the appended message.
+			const replay = resolveBriefReplay(ctx, deps.config.summaryContext, deps.state.providerContextCapture);
 			try {
 				const summaryBriefs = await loadSummaryBriefsForLaunch({
 					contextPolicy,
@@ -5711,6 +5719,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					config: deps.config,
 					agents: discoveredAgents,
 					signal,
+					...(replay ? { replay } : {}),
 				});
 				summaryBriefForTask = (agentName) => summaryBriefs.get(agentName);
 				const originalContextForAgent = contextPolicy.contextForAgent;

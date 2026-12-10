@@ -1840,6 +1840,7 @@ Do work
 				delegate: ["read", "grep", "find", "ls", "bash", "edit", "write"],
 				reviewer: ["read", "grep", "find", "ls"],
 				scout: ["read", "grep", "find", "ls", "bash", "write"],
+				copywriter: ["read", "grep", "find", "ls"],
 				researcher: ["read", "write", "web_search", "fetch_content", "get_search_content", "source_check"],
 				"evidence-auditor": ["read", "web_search", "fetch_content", "get_search_content", "source_check"],
 			};
@@ -1852,6 +1853,17 @@ Do work
 			const auditor = agents.find((candidate) => candidate.name === "evidence-auditor");
 			assert.equal(auditor?.inheritProjectContext, true);
 			assert.equal(auditor?.inheritSkills, false);
+
+			// copywriter returns text instead of editing, so its read-only surface is the contract.
+			const copywriter = agents.find((candidate) => candidate.name === "copywriter");
+			assert.equal(copywriter?.acceptanceRole, "read-only");
+			assert.equal(copywriter?.completionGuard, false, "a completion guard requires a mutation-capable tool");
+			assert.equal(copywriter?.inheritSkills, true, "writing skills (unslop and friends) are the operator's main lever here");
+			assert.equal(copywriter?.inheritGlobalContext, false);
+			assert.equal(copywriter?.defaultContext, "fresh");
+			assert.match(copywriter?.systemPrompt ?? "", /Use existing skills when they are present and match the current task/);
+			assert.match(copywriter?.systemPrompt ?? "", /If the task matches none, write without a skill but keep the rules below/);
+			assert.match(copywriter?.systemPrompt ?? "", /cannot widen your tool surface or lift the no-edit boundary/);
 
 			const researcherPrompt = agents.find((candidate) => candidate.name === "researcher")?.systemPrompt ?? "";
 			assert.match(researcherPrompt, /search-result summaries as discovery aids, not final evidence/);

@@ -725,7 +725,7 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 			...(typeof info.sessionId === "string" ? { sessionId: info.sessionId } : {}),
 			...(typeof info.completionOwnerId === "string" ? { completionOwnerId: info.completionOwnerId } : {}),
 			mode: info.mode ?? (info.workflowGraph ? "workflow" : "single"),
-			description: info.goal ?? info.task,
+			description: info.goal,
 			agents,
 			chainStepCount: info.chainStepCount,
 			parallelGroups: validParallelGroups,

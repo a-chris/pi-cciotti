@@ -24,7 +24,7 @@ test("shared-cwd failure artifact preserves correlated allowlisted lifecycle onc
 		proc.pid = process.pid;
 		observer.launch(() => {
 			channel("child_process").publish({ process: proc });
-			observer.emit("subagent:async-started", { id, pid: proc.pid, task: secret });
+			observer.emit("subagent:async-started", { id, pid: proc.pid, goal: secret });
 			proc.emit("spawn");
 			proc.emit("exit", 0, null);
 			proc.emit("close", 0, null);

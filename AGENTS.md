@@ -23,10 +23,13 @@ When creating a PR: branch from `origin/main`, push to `origin`, and let `gh pr 
 
 ## Skills
 
-`skills/` holds the skills this package ships, declared by `pi.skills` and published through `package.json` `files`. They are described here so a contributor can find them, and they load for anyone running Pi in this checkout.
+`skills/` holds the skills this package ships, declared by `pi.skills` and published through `package.json` `files`. They load for anyone running Pi with the extension installed:
 
 - `pi-cciotti` — delegation guidance for the tools this extension provides.
 - `council-mode` — the bounded advisor-council workflow (`/council`).
+
+`.pi/skills/` holds maintainer-only skills for this checkout. Pi discovers them when opened in this folder, and the package build does not copy or declare them, so they never reach extension users:
+
 - `backport-upstream-commit-to-fork` — port a commit or a batch from `upstream` by behaviour: VISION.md gate first, fetch both remotes, triage against this fork's real tree, per-commit verification, delivery through `origin`.
 
 Read one before doing that kind of work, or ask Pi for `/skill:<name>`.

@@ -362,6 +362,24 @@ Constraints:
 
 Unversioned prompt-template payloads with `requestId`, `agent`, `task`, `context`, `model`, and `cwd` are rejected as legacy direct delegation. New integrations must use the structured owned-leaf request above. `pi-cciotti/delegation` is the canonical contract for extension integrations.
 
+## Tool results for programmatic callers
+
+`subagent`, `subagent_workflow`, `subagent_control`, and `bg_wait` declare an `outputSchema` and return a matching `structuredContent`. Pi hands that value to codemode scripts and other programmatic callers instead of the tool's text content, so a script can launch a fan-out, inspect what came back, and pass on only what it needs without parsing prose or the model-facing summary. Nothing about this reaches the model: `outputSchema` is not part of a tool's parameter declaration, and Pi never sends `structuredContent` in a turn.
+
+```ts
+{ mode: "single" | "workflow" | "management", runId?, background?, asyncId?, timedOut?, stopped?,
+  results: [{ index, agent, workflowKey?, status, success, exitCode, error?, blocked?,
+              artifactOutputPath?, savedOutputPath?, sessionFile?, structuredOutputPath? }],
+  completions?: [{ runId, agent?, state?, success?, archivePath? }],
+  wait?: { timedOut: true, activeRunIds } }
+```
+
+`status` is the same `ExecutionProjection` status the parent's own evidence reads (`completed`, `failed`, `partial`, `paused`, `stopped`, `detached`, `blocked`), so a `BLOCKED:` child is `blocked` here and `blocked` carries the reason. `results` is empty on a pure wait or a management action; `completions` is the async terminal trail; child prose stays in `content` and on the artifact paths, never duplicated here.
+
+`details` and `structuredContent` are separate on purpose: `details` is the full internal payload the renderers and state reconstruction read, `structuredContent` is the small, stable caller contract. Do not collapse them, and do not read `details` from a script.
+
+A logical failure stays an `isError` result rather than a thrown error. The model sees the same error text either way, but throwing replaced the result with a message and dropped `details` and `structuredContent`; an `isError` result keeps both for the UI and for programmatic callers. A failed child therefore still hands its status, reason, and artifact paths to a script.
+
 ## Capability ceilings
 
 Parent extensions can enforce an out-of-band, session-scoped capability ceiling without adding a model-visible field to `subagent`:

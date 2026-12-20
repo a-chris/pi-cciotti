@@ -34,12 +34,37 @@ function bootEnv(agentDir?: string): NodeJS.ProcessEnv {
 	return env;
 }
 
+interface OutputSchemaValidator {
+	Check(value: unknown): boolean;
+	Errors(value: unknown): Iterable<{ message: string }>;
+}
+
+function missingPackageName(error: unknown): string | undefined {
+	const message = error instanceof Error ? error.message : String(error);
+	return message.match(/Cannot find package ['"]([^'"]+)['"]/i)?.[1];
+}
+
 /**
- * Boots the real extension against a fake pi host, dispatches each `call`
- * through the registered tool's execute(), and prints the collected
- * { content, isError, details } as JSON.
+ * Compile a tool's declared `outputSchema`. Undefined when the optional typebox
+ * compiler is unavailable, so the structural assertions still run.
  */
-function runToolCalls(agentDir: string, repoDir: string, calls: unknown[]): Record<string, { text: string; isError?: boolean; details?: Record<string, unknown> }> {
+let compileSchema: ((schema: unknown) => OutputSchemaValidator) | undefined;
+try {
+	const compileModule = await import("typebox/compile") as { Compile: typeof compileSchema };
+	compileSchema = compileModule.Compile;
+} catch (error) {
+	if (missingPackageName(error) !== "typebox") throw error;
+}
+
+function compileOutputSchema(schema: unknown): OutputSchemaValidator | undefined {
+	if (!compileSchema || schema === undefined) return undefined;
+	return compileSchema(schema);
+}
+
+function runToolCalls(agentDir: string, repoDir: string, calls: unknown[]): {
+	output: Record<string, { text: string; isError?: boolean; details?: Record<string, unknown>; structuredContent?: unknown; threw?: boolean }>;
+	outputSchemas: Record<string, unknown>;
+} {
 	const script = String.raw`
 		import registerSubagentExtension from "./index.ts";
 		const events = { on() { return () => {}; }, emit() {} };
@@ -69,6 +94,10 @@ function runToolCalls(agentDir: string, repoDir: string, calls: unknown[]): Reco
 		};
 		const calls = ${JSON.stringify(calls)};
 		const output = {};
+		const outputSchemas = {};
+		for (const [name, tool] of tools) {
+			if (tool.outputSchema) outputSchemas[name] = JSON.parse(JSON.stringify(tool.outputSchema));
+		}
 		for (const [name, id, params] of calls) {
 			const tool = tools.get(name);
 			if (!tool) throw new Error("tool not registered: " + name);
@@ -78,13 +107,15 @@ function runToolCalls(agentDir: string, repoDir: string, calls: unknown[]): Reco
 					text: (result.content ?? []).map((part) => part.text ?? "").join("\n"),
 					isError: result.isError,
 					details: result.details,
+					structuredContent: result.structuredContent,
 				};
 			} catch (error) {
-				// finalizeToolResult turns a logical error into a throw at the tool boundary.
-				output[id] = { text: error instanceof Error ? error.message : String(error), isError: true };
+				// A throw here means a boundary lost its result: the caller gets a message
+				// and no details, which is exactly what finalizeToolResult must not do.
+				output[id] = { text: error instanceof Error ? error.message : String(error), isError: true, threw: true };
 			}
 		}
-		process.stdout.write(JSON.stringify(output));
+		process.stdout.write(JSON.stringify({ output, outputSchemas }));
 	`;
 	const stdout = execFileSync(
 		process.execPath,
@@ -99,7 +130,7 @@ function runToolCalls(agentDir: string, repoDir: string, calls: unknown[]): Reco
 		{ cwd: projectRoot, env: bootEnv(agentDir), encoding: "utf-8", maxBuffer: 32 * 1024 * 1024 },
 	);
 	// SAFETY: the boot script writes exactly the collected output map as JSON.
-	return JSON.parse(stdout) as Record<string, { text: string; isError?: boolean; details?: Record<string, unknown> }>;
+	return JSON.parse(stdout) as ReturnType<typeof runToolCalls>;
 }
 
 describe("control facade drives its verbs end to end", { timeout: 180000 }, () => {
@@ -113,7 +144,7 @@ describe("control facade drives its verbs end to end", { timeout: 180000 }, () =
 			["subagent_control", "create-mission", { action: "mission.create", mission: { title: "D10 drivability proof", objective: "Prove mission.create crosses the facade", labels: ["d10"] } }],
 			["subagent_control", "create-mission-bad", { action: "mission.create", mission: { summary: "two titles", title: "not allowed with summary" } }],
 		];
-		const results = runToolCalls(agentDir, repoDir, calls);
+		const { output: results } = runToolCalls(agentDir, repoDir, calls);
 
 		// get: the agent name crossed the boundary and selected one agent.
 		assert.notEqual(results["get-agent"]?.isError, true, results["get-agent"]?.text);
@@ -179,6 +210,48 @@ describe("control facade drives its verbs end to end", { timeout: 180000 }, () =
 		assert.equal(outcome.validateBare, false, "action: validate must not parse on the control facade");
 	});
 
+	it("declares an output schema on every facade tool and answers a programmatic caller", () => {
+		// The caller contract: a tool that declares `outputSchema` always returns
+		// matching `structuredContent`, on success AND on failure, and a logical
+		// failure keeps its details instead of being replaced by a thrown message.
+		const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-d10-structured-agents-"));
+		const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-d10-structured-repo-"));
+		const calls: unknown[][] = [
+			["subagent_control", "list", { action: "list" }],
+			["subagent_control", "get-missing", { action: "get", agent: "no-such-agent" }],
+			["subagent", "delegate-missing-agent", { agent: "no-such-agent", task: "do the thing", async: false }],
+		];
+		const { output: results, outputSchemas } = runToolCalls(agentDir, repoDir, calls);
+
+		// The three model-facing facades declare the family schema; bg_wait joins
+		// them when the wait tool is registered for this host.
+		for (const name of ["subagent", "subagent_workflow", "subagent_control"]) {
+			assert.ok(outputSchemas[name], `${name} must declare an outputSchema`);
+		}
+
+		const validator = compileOutputSchema(outputSchemas.subagent);
+		for (const key of ["list", "get-missing", "delegate-missing-agent"]) {
+			const result = results[key];
+			assert.ok(result, `${key} produced no result`);
+			assert.notEqual(result.threw, true, `${key} must not throw at the tool boundary: ${result.text}`);
+			assert.ok(result.structuredContent !== undefined, `${key} must carry structuredContent`);
+			assert.ok(result.details !== undefined, `${key} must keep details for the renderers`);
+			if (validator) {
+				assert.ok(validator.Check(result.structuredContent), `${key} structuredContent must match the declared schema: ${[...validator.Errors(result.structuredContent)].map((error) => error.message).join("; ")}`);
+			}
+		}
+
+		// A management failure is an error result that still carries data, and its
+		// structured content names the mode so a script can tell it from a run.
+		assert.equal(results["get-missing"]?.isError, true);
+		assert.deepEqual(results["get-missing"]?.structuredContent, { mode: "management", results: [] });
+		assert.deepEqual(results["list"]?.structuredContent, { mode: "management", results: [] });
+		// The delegation facade fails the same way: the unknown agent is refused as an
+		// error result that still names the mode, so a script gets data, not a message.
+		assert.equal(results["delegate-missing-agent"]?.isError, true);
+		assert.equal((results["delegate-missing-agent"]?.structuredContent as { mode?: string } | undefined)?.mode, "single");
+	});
+
 	it("delegates one child and runs an inline workflow through their facades", () => {
 		const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-d10-deleg-"));
 		const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-d10-work-"));
@@ -186,7 +259,7 @@ describe("control facade drives its verbs end to end", { timeout: 180000 }, () =
 			["subagent", "delegate", { agent: "scout", task: "Reply with exactly: d10-delegation-ok", async: false, output: false }],
 			["subagent_workflow", "workflow", { source: "return 'd10-workflow-ok'", async: false }],
 		];
-		const results = runToolCalls(agentDir, repoDir, calls);
+		const { output: results } = runToolCalls(agentDir, repoDir, calls);
 
 		// Both facades dispatched into the real engine: neither failed at the
 		// execution boundary (the error gate below is what a broken facade prints).

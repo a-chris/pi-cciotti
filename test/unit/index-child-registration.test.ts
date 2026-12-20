@@ -193,10 +193,14 @@ describe("subagent extension child mode", () => {
 			}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
 			registerSubagentExtension(fakePi);
 			if (!registeredTool) throw new Error("tool not registered");
-			await assert.rejects(
-				registeredTool.execute("blank-action", { action: "" }, new AbortController().signal, undefined, { cwd: process.cwd(), hasUI: false }),
-				/action must be a non-empty/,
-			);
+			// A logical failure is an isError result, not a throw: the model sees the
+			// same error text, and details/structuredContent survive for callers.
+			const result = await registeredTool.execute("blank-action", { action: "" }, new AbortController().signal, undefined, { cwd: process.cwd(), hasUI: false });
+			assert.equal(result.isError, true);
+			const text = (result.content ?? []).map((part) => part.text ?? "").join("\n");
+			assert.match(text, /action must be a non-empty/);
+			assert.ok(result.details, "a rejected call must keep its details");
+			assert.ok(result.structuredContent, "a rejected call must keep its structured content");
 		`;
 
 		execFileSync(

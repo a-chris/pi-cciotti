@@ -499,10 +499,10 @@ How eagerly the orchestrating parent may delegate. One of `never`, `rarely`, `st
 | --- | --- |
 | `never` | The operator explicitly asks for delegation in the current request. |
 | `rarely` | The work is a large slice, or delegation is clearly needed. |
-| `standard` | Delegate only when the operator requested delegation, directly or through applicable instructions. This is the level that keeps the pre-existing behaviour, so an install that never sets the key sees no change. |
+| `standard` | The parent is the orchestrator and delegates moderate or complex bounded work to subagents when it materially helps, instead of doing it itself; decisions and final acceptance stay with the parent. |
 | `aggressive` | Standing operator policy: delegate bounded work whenever it materially helps; the parent keeps decisions and final acceptance. |
 
-The level is read once at extension load and contributes exactly one guideline bullet to the parent system prompt, so it costs about a sentence per session — not per call. `never` and `rarely` tighten the rule; `aggressive` is the operator's standing authorization, which is what the "the operator requested delegation" gate otherwise has to come from.
+The level is read once at extension load and contributes exactly one guideline bullet to the parent system prompt, so it costs about a sentence per session — not per call. Every level names the parent as the orchestrator holding intent, decisions, synthesis, and final acceptance; the level changes only how readily that orchestrator delegates execution. `never` and `rarely` tighten the rule; `aggressive` is the operator's standing authorization to prefer delegation.
 
 `never` additionally withdraws the advertised agent catalog: the `<advertised_subagents>` block keeps its guidance (descriptions are not instructions to delegate; confirm the agent through `subagent_control({ action: "list" })` before executing) but lists no agents, and the block names `list` as where to read them. Measured on a 16-agent directory that is 2,797 bytes per parent turn down to 482. Retrieval is not lost — `action: "list"` returns every agent with its description, more than the catalog carried, and the agent's own task may name one directly. `rarely`, `standard`, and `aggressive` keep the catalog byte-identical to before the setting existed.
 

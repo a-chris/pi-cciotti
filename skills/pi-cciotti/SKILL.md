@@ -1,20 +1,19 @@
 ---
 name: pi-cciotti
 description: |
-  Technical guidance for operator-requested delegation to builtin or custom
-  subagents: bounded handoffs, parallel review, scripted workflows, async work,
-  forked context, isolation, and coordinated execution.
+  Technical guidance for delegation to builtin or custom subagents:
+  bounded handoffs, parallel review, scripted workflows, async work, forked
+  context, isolation, and coordinated execution.
 ---
 
 # Pi Subagents
 
-The parent works directly by default. Invoke subagents only when the operator
-requested delegation in the current request or through applicable user/project
-instructions. Task size, complexity, risk, tool-call count, recipe fit, or an
-available specialist does not independently authorize delegation. Where the
-operator has set `delegationLevel` in subagent config, the delegation guideline in
-this session's prompt carries that standing authorization or restriction and is
-the authority for how eagerly to delegate.
+The parent is the orchestrator — the brain of the session: it holds user
+intent, constraints, routing, arbitration, decisions, synthesis, and final
+acceptance, and it delegates bounded execution to subagents as the session's
+`delegationLevel` guideline directs. That guideline is the authority for how
+eagerly to delegate; do not re-derive a stricter gate from task size,
+complexity, risk, tool-call count, recipe fit, or an available specialist.
 
 Once authorized, choose the smallest bounded shape that earns its token and
 elapsed-time overhead through concrete evidence, independent review,

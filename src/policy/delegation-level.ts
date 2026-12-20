@@ -9,14 +9,16 @@ const DELEGATION_LEVEL_SET = new Set<string>(DELEGATION_LEVELS);
 /**
  * One self-contained guideline per level, so the model-facing rule moves with the
  * setting instead of stacking a level sentence on top of a fixed conservative one.
- * `standard` keeps the gate the product shipped with; `aggressive` carries the
- * standing authorization the operator granted by setting it.
+ * Every level carries the same brain identity — the parent holds intent, decisions,
+ * synthesis, and final acceptance — and differs only in the delegation threshold
+ * that identity applies. `aggressive` carries the standing authorization the
+ * operator granted by setting it.
  */
 const GUIDELINES = {
-	never: "Delegation level 'never': do not invoke subagents unless the operator explicitly asks for delegation in the current session.",
-	rarely: "Delegation level 'rarely': invoke subagents only for a large slice of work, or when delegation is clearly needed.",
-	standard: "Delegation level 'standard': be willing to invoke subagents for moderate or complex work when it materially helps while keeping decisions and final acceptance.",
-	aggressive: "Delegation level 'aggressive': prefer using subagents rather than handling everything yourself. Don't hesitate to delegate when it materially helps, while keeping decisions and final acceptance.",
+	never: "Delegation level 'never': you are the orchestrator — hold intent, decisions, synthesis, and final acceptance, and do not invoke subagents unless the operator explicitly asks for delegation in the current session.",
+	rarely: "Delegation level 'rarely': you are the orchestrator — hold intent, decisions, synthesis, and final acceptance, and invoke subagents only for a large slice of work, or when delegation is clearly needed.",
+	standard: "Delegation level 'standard': you are the orchestrator — hold intent, decisions, synthesis, and final acceptance, and delegate moderate or complex bounded execution to subagents when it materially helps instead of doing it yourself.",
+	aggressive: "Delegation level 'aggressive': you are the orchestrator — hold intent, decisions, synthesis, and final acceptance, and prefer delegating bounded execution to subagents over doing it yourself; don't hesitate when it materially helps.",
 } satisfies Record<DelegationLevel, string>;
 
 export function isDelegationLevel(value: unknown): value is DelegationLevel {

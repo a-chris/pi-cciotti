@@ -7,8 +7,6 @@
 
 import { delegationLevelGuideline, type DelegationLevel } from "../policy/delegation-level.ts";
 
-export const SUBAGENT_TOOL_PROMPT_SNIPPET = "For operator-requested delegation, use subagents; compose multi-child work in one workflow call.";
-
 export interface SubagentToolPromptMetadata {
 	promptSnippet?: string;
 	promptGuidelines?: string[];
@@ -21,7 +19,7 @@ export interface SubagentToolPromptMetadata {
  */
 export function buildSubagentToolPromptMetadata(delegationLevel?: DelegationLevel): SubagentToolPromptMetadata {
 	return {
-		promptSnippet: SUBAGENT_TOOL_PROMPT_SNIPPET,
+		promptSnippet: "Use subagents as the delegation-level guideline directs; compose multi-child work in one workflow call.",
 		promptGuidelines: [delegationLevelGuideline(delegationLevel)],
 	};
 }

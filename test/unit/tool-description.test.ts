@@ -9,7 +9,6 @@ import {
 	buildSubagentToolPromptMetadata,
 	SUBAGENT_CONTROL_DESCRIPTION,
 	SUBAGENT_DELEGATION_DESCRIPTION,
-	SUBAGENT_TOOL_PROMPT_SNIPPET,
 	SUBAGENT_WORKFLOW_DESCRIPTION,
 } from "../../src/extension/tool-description.ts";
 import { DELEGATION_LEVELS, delegationLevelGuideline } from "../../src/policy/delegation-level.ts";
@@ -140,11 +139,10 @@ describe("subagent facade tool descriptions", () => {
 	});
 
 	it("keeps prompt metadata concise and level-owned", () => {
-		assert.equal(SUBAGENT_TOOL_PROMPT_SNIPPET, "For operator-requested delegation, use subagents; compose multi-child work in one workflow call.");
+		assert.equal(buildSubagentToolPromptMetadata().promptSnippet, "Use subagents as the delegation-level guideline directs; compose multi-child work in one workflow call.");
 		// One guideline per session, owned by config.delegationLevel: a second fixed
 		// sentence would disagree with any level that loosens or tightens it.
 		assert.deepEqual(buildSubagentToolPromptMetadata().promptGuidelines, [delegationLevelGuideline("standard")]);
-		assert.equal(buildSubagentToolPromptMetadata().promptSnippet, SUBAGENT_TOOL_PROMPT_SNIPPET);
 		for (const level of DELEGATION_LEVELS) {
 			const guidelines = buildSubagentToolPromptMetadata(level).promptGuidelines!;
 			assert.equal(guidelines.length, 1, `${level} must contribute exactly one guideline`);

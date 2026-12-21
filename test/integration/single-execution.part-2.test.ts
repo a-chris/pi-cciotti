@@ -52,6 +52,20 @@ import { SUBAGENT_CHILD_ENV } from "../../src/runs/shared/child-runtime-config.t
 import { createNestedRoute, parseNestedEventRecords } from "../../src/runs/shared/nested-events.ts";
 import { registerRequiredChildExtensions } from "../../src/api/required-child-extensions.ts";
 
+/** Assistant `message_end` whose cost Pi reported as provider-billed (`Usage.cost.totalFromProvider`). */
+function providerBilledAssistantMessage(text: string, model = "mock/test-model"): object {
+	return {
+		type: "message_end",
+		message: {
+			role: "assistant",
+			content: [{ type: "text", text }],
+			model,
+			stopReason: "stop",
+			usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: { total: 0.001, totalFromProvider: true } },
+		},
+	};
+}
+
 describe("single sync execution", { skip: !available ? "pi packages not available" : undefined }, () => {
 	installSingleExecutionHooks();
 
@@ -974,6 +988,38 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.deepEqual(result.usage, { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 150, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.001 } });
 	});
 
+	it("reports total cost as provider-billed when the provider billed every turn", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
+		mockPi.onCall({ jsonl: [providerBilledAssistantMessage("billed result")] });
+		const executor = makeExecutor([makeAgent("echo")]);
+
+		const result = await executor.execute(
+			"single-cost-billed",
+			{ agent: "echo", task: "Single task" },
+			new AbortController().signal,
+			undefined,
+			makeMinimalCtx(tempDir),
+		);
+
+		assert.equal(result.isError, undefined);
+		assert.deepEqual(result.details?.totalCost, { inputTokens: 100, outputTokens: 50, costUsd: 0.001, costFromProvider: true });
+	});
+
+	it("leaves the provider-billed field off total cost when any turn was a catalog estimate", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
+		mockPi.onCall({ jsonl: [providerBilledAssistantMessage("billed result"), events.assistantMessage("estimated result")] });
+		const executor = makeExecutor([makeAgent("echo")]);
+
+		const result = await executor.execute(
+			"single-cost-mixed",
+			{ agent: "echo", task: "Single task" },
+			new AbortController().signal,
+			undefined,
+			makeMinimalCtx(tempDir),
+		);
+
+		assert.equal(result.isError, undefined);
+		assert.deepEqual(result.details?.totalCost, { inputTokens: 200, outputTokens: 100, costUsd: 0.002 });
+	});
+
 	it("ignores stale foreground control notification contexts after reload", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		mockPi.onCall({
 			jsonl: [
@@ -1390,7 +1436,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		const child = result.details.workflow?.value as { ok?: boolean; runId?: string; output?: string; continuation?: { runIds?: string[] } };
 		assert.equal(child.ok, true);
 		assert.match(child.output ?? "", /Recovered after workflow auto-resume/u);
-		assert.deepEqual(result.details.results[0]?.usage, { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.001, turns: 1 });
+		assert.deepEqual(result.details.results[0]?.usage, { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.001, turns: 1, costFromProvider: false });
 		// The workflow-level setup recovery is a distinct launch, so its receipt
 		// retains both the failed source run and the resumed child run. The
 		// compaction planner no longer hides this source by resuming it first.
@@ -4074,7 +4120,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(terminal.acceptance?.status, "checked");
 		assert.equal(terminal.acceptance?.runtimeChecks.every((check) => check.status === "passed"), true);
 		assert.equal(terminal.progress.status, "completed");
-		assert.deepEqual(terminal.usage, { turns: 2, input: 107, output: 53, cacheRead: 0, cacheWrite: 0, cost: 0.002 });
+		assert.deepEqual(terminal.usage, { turns: 2, input: 107, output: 53, cacheRead: 0, cacheWrite: 0, cost: 0.002, costFromProvider: false });
 		assert.equal(terminal.execution?.status, "completed");
 		assert.equal(terminal.execution?.success, true);
 		assert.equal(terminal.review?.status, "not-requested");

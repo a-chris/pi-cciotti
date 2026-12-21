@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { sumResultsCost, sumResultsUsage } from "../../src/shared/utils.ts";
+import { andCostFromProvider, andTotalCostFromProvider, sumResultsCost, sumResultsUsage } from "../../src/shared/utils.ts";
 import type { SingleResult, Usage } from "../../src/shared/types.ts";
 
 function resultWithUsage(usage: Usage): SingleResult {
@@ -14,6 +14,40 @@ function resultWithUsage(usage: Usage): SingleResult {
 	};
 }
 
+describe("andCostFromProvider", () => {
+	it("is true only when both sides are true", () => {
+		assert.equal(andCostFromProvider(true, true), true);
+	});
+
+	it("makes one estimated source sticky across later sources", () => {
+		assert.equal(andCostFromProvider(true, false), false);
+		assert.equal(andCostFromProvider(false, true), false);
+		assert.equal(andCostFromProvider(false, false), false);
+		assert.equal(andCostFromProvider(false, undefined), false);
+		assert.equal(andCostFromProvider(undefined, false), false);
+	});
+
+	it("treats an unobserved source as neutral", () => {
+		assert.equal(andCostFromProvider(undefined, true), true);
+		assert.equal(andCostFromProvider(true, undefined), true);
+		assert.equal(andCostFromProvider(undefined, undefined), undefined);
+	});
+});
+
+describe("andTotalCostFromProvider", () => {
+	it("treats a projected summary without the field as an estimate", () => {
+		assert.equal(andTotalCostFromProvider(undefined, {}), false);
+		assert.equal(andTotalCostFromProvider(true, {}), false);
+		assert.equal(andTotalCostFromProvider(undefined, { costFromProvider: true }), true);
+	});
+
+	it("keeps a prior estimate sticky and treats a missing summary as unobserved", () => {
+		assert.equal(andTotalCostFromProvider(false, { costFromProvider: true }), false);
+		assert.equal(andTotalCostFromProvider(true, undefined), true);
+		assert.equal(andTotalCostFromProvider(undefined, undefined), undefined);
+	});
+});
+
 describe("sumResultsUsage", () => {
 	it("aggregates full child usage", () => {
 		const total = sumResultsUsage([
@@ -22,6 +56,24 @@ describe("sumResultsUsage", () => {
 		]);
 
 		assert.deepEqual(total, { input: 30, output: 12, cacheRead: 4, cacheWrite: 6, cost: 0.04, turns: 3 });
+	});
+
+	it("keeps the provider-billed bit when every result is billed", () => {
+		const total = sumResultsUsage([
+			resultWithUsage({ input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.01, turns: 1, costFromProvider: true }),
+			resultWithUsage({ input: 20, output: 7, cacheRead: 0, cacheWrite: 0, cost: 0.03, turns: 2, costFromProvider: true }),
+		]);
+
+		assert.equal(total.costFromProvider, true);
+	});
+
+	it("marks the total estimated when one result was an estimate", () => {
+		const total = sumResultsUsage([
+			resultWithUsage({ input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.01, turns: 1, costFromProvider: true }),
+			resultWithUsage({ input: 20, output: 7, cacheRead: 0, cacheWrite: 0, cost: 0.03, turns: 2, costFromProvider: false }),
+		]);
+
+		assert.equal(total.costFromProvider, false);
 	});
 });
 
@@ -53,6 +105,37 @@ describe("sumResultsCost", () => {
 			depth: 1,
 			path: [{ runId: "parent-run", stepIndex: 0 }],
 			state: "complete",
+			totalCost: { inputTokens: 20, outputTokens: 7, costUsd: 0.03 },
+		}];
+
+		assert.deepEqual(sumResultsCost([parent]), { inputTokens: 30, outputTokens: 12, costUsd: 0.04 });
+	});
+
+	it("reports the total as provider-billed when the run and its nested child are", () => {
+		const parent = resultWithUsage({ input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.01, turns: 1, costFromProvider: true });
+		parent.children = [{
+			id: "nested-run",
+			parentRunId: "parent-run",
+			parentStepIndex: 0,
+			depth: 1,
+			path: [{ runId: "parent-run", stepIndex: 0 }],
+			state: "complete",
+			totalCost: { inputTokens: 20, outputTokens: 7, costUsd: 0.03, costFromProvider: true },
+		}];
+
+		assert.deepEqual(sumResultsCost([parent]), { inputTokens: 30, outputTokens: 12, costUsd: 0.04, costFromProvider: true });
+	});
+
+	it("leaves the provider-billed field absent when a nested child was an estimate", () => {
+		const parent = resultWithUsage({ input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.01, turns: 1, costFromProvider: true });
+		parent.children = [{
+			id: "nested-run",
+			parentRunId: "parent-run",
+			parentStepIndex: 0,
+			depth: 1,
+			path: [{ runId: "parent-run", stepIndex: 0 }],
+			state: "complete",
+			// Projected summaries emit only `true`, so an estimate omits the field.
 			totalCost: { inputTokens: 20, outputTokens: 7, costUsd: 0.03 },
 		}];
 

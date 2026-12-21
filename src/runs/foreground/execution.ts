@@ -38,6 +38,7 @@ import {
 	shouldNotifyControlEvent,
 } from "../shared/subagent-control.ts";
 import {
+	andCostFromProvider,
 	getFinalOutput,
 	findLatestSessionFile,
 	detectSubagentError,
@@ -125,6 +126,8 @@ function sumUsage(target: Usage, source: Usage): void {
 	target.cacheWrite += source.cacheWrite;
 	target.cost += source.cost;
 	target.turns += source.turns;
+	const costFromProvider = andCostFromProvider(target.costFromProvider, source.costFromProvider);
+	if (costFromProvider !== undefined) target.costFromProvider = costFromProvider;
 }
 
 function persistSingleResultMetadata(input: {
@@ -956,6 +959,7 @@ async function runSingleAttempt(
 						result.usage.cacheRead += u.cacheRead || 0;
 						result.usage.cacheWrite += u.cacheWrite || 0;
 						result.usage.cost += u.cost?.total || 0;
+						result.usage.costFromProvider = andCostFromProvider(result.usage.costFromProvider, (u.cost as { totalFromProvider?: boolean } | undefined)?.totalFromProvider === true);
 						progress.tokens = result.usage.input + result.usage.output;
 						progress.inputTokens = result.usage.input;
 						progress.outputTokens = result.usage.output;

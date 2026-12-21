@@ -86,7 +86,6 @@ export interface RunChildSessionInput {
 	expectedModelForVerification?: string;
 	modelVerificationRegistry?: Array<{ provider: string; id: string; fullId: string }>;
 	modelResponseAliases?: Record<string, string[]>;
-	mutationTools?: readonly string[];
 }
 
 export interface RunChildSessionResult {
@@ -402,7 +401,7 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 					structuredOutputToolInvoked = true;
 					structuredOutputMessageStartIndex = messages.length;
 				}
-				observedMutationAttempt = observedMutationAttempt || isMutatingTool(event.toolName, toolArgs, input.mutationTools);
+				observedMutationAttempt = observedMutationAttempt || isMutatingTool(event.toolName, toolArgs);
 				const preview = extractToolArgsPreview(toolArgs);
 				input.writeOutputLine(preview ? `${event.toolName}: ${preview}` : event.toolName);
 				return;

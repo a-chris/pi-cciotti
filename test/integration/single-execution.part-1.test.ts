@@ -2460,7 +2460,7 @@ describe("single sync execution", { skip: !available ? "pi packages not availabl
 		execFileSync("git", ["add", "base.txt"], { cwd: tempDir });
 		execFileSync("git", ["commit", "-m", "base"], { cwd: tempDir, stdio: "ignore" });
 		mockPi.onCall({ output: "isolated feature", writeFiles: [{ path: "feature.txt", content: "feature\n" }] });
-		const executor = makeExecutor([makeAgent("worker", { completionGuard: false })]);
+		const executor = makeExecutor([makeAgent("worker")]);
 
 		const result = await executor.execute(
 			"direct-worktree",
@@ -2534,28 +2534,6 @@ describe("single sync execution", { skip: !available ? "pi packages not availabl
 		const sessionHeader = JSON.parse(fs.readFileSync(childSessionFile, "utf-8").split("\n", 1)[0]!) as { cwd?: string };
 		assert.ok(sessionHeader.cwd);
 		assert.equal(path.basename(sessionHeader.cwd), path.basename(callCwd));
-	});
-
-	it("rejects workflowScript implementation children under a read-only capability ceiling before spawn", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		mockPi.onCall({ output: "completed without edits" });
-		const executor = makeExecutor([makeAgent("worker", { completionGuard: true })]);
-
-		const result = await executor.execute(
-			"workflow-readonly-implementation-contract",
-			{
-				async: false,
-				workflowScript: `return await runs.run("impl", { agent: "worker", task: "Implement the requested source fix" });`,
-				capabilityCeiling: { version: 1, allowedTools: ["read", "grep", "find", "ls"], denyExtensions: true, sources: ["test"] },
-			},
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-
-		assert.equal(result.isError, true);
-		assert.match(result.content[0]?.text ?? "", /no mutation-capable tools/);
-		assert.doesNotMatch(result.content[0]?.text ?? "", /completed without making edits/);
-		assert.equal(mockPi.callCount(), 0);
 	});
 
 	it("stringifies workflow child results without object placeholders", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
@@ -3049,7 +3027,7 @@ describe("single sync execution", { skip: !available ? "pi packages not availabl
 		const usefulReport = "# Review findings\n\nThe implementation loses the final report.";
 		const sharedOutput = path.join(tempDir, "review.md");
 		mockPi.onCall({ stdoutRaw: `${JSON.stringify(events.assistantMessage(usefulReport))}\n` });
-		const executor = makeExecutor([makeAgent("reviewer", { tools: ["read"], completionGuard: false })]);
+		const executor = makeExecutor([makeAgent("reviewer", { tools: ["read"] })]);
 
 		const result = await executor.execute(
 			"scripted-workflow-file-only-acceptance-collision",
@@ -3092,8 +3070,8 @@ describe("single sync execution", { skip: !available ? "pi packages not availabl
 		});
 		mockPi.onCall({ output: "Read-only review completed.", matchArgIncludes: "Review the persisted implementation report without editing it" });
 		const executor = makeExecutor([
-			makeAgent("worker", { tools: ["read", "write"], completionGuard: false }),
-			makeAgent("reviewer", { tools: ["read"], completionGuard: false }),
+			makeAgent("worker", { tools: ["read", "write"] }),
+			makeAgent("reviewer", { tools: ["read"] }),
 		]);
 
 		const result = await executor.execute(
@@ -3160,7 +3138,7 @@ describe("single sync execution", { skip: !available ? "pi packages not availabl
 		const sharedOutput = path.join(tempDir, "failed-review.md");
 		fs.writeFileSync(sharedOutput, "stale workflow output", "utf-8");
 		mockPi.onCall({ exitCode: 1, stderr: "review child failed before writing output" });
-		const executor = makeExecutor([makeAgent("reviewer", { completionGuard: false })]);
+		const executor = makeExecutor([makeAgent("reviewer")]);
 
 		const result = await executor.execute(
 			"scripted-workflow-missing-child-output-collision",

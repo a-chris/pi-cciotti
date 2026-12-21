@@ -22,7 +22,7 @@ describe("truncated reply settlement (detached runner)", { skip: !available ? "p
 		const launch = executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Write the report",
-			agentConfig: makeAgent("worker", { completionGuard: false }),
+			agentConfig: makeAgent("worker"),
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-truncated-reply" },
 			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
 			shareEnabled: false,

@@ -1377,42 +1377,8 @@ Review only.
 	}));
 });
 
-describe("agent frontmatter completionGuard", () => {
-	it("omits the default-off completion guard from serialized frontmatter", () => {
-		const agent: AgentConfig = {
-			name: "test-runner",
-			description: "Test runner",
-			systemPrompt: "Validate changes",
-			systemPromptMode: "replace",
-			inheritProjectContext: false,
-			inheritSkills: false,
-			source: "project",
-			filePath: "/tmp/test-runner.md",
-			completionGuard: false,
-		};
-
-		const serialized = serializeAgent(agent);
-		assert.doesNotMatch(serialized, /completionGuard:/);
-	});
-
-	it("serializes an explicit completion guard opt-in into agent frontmatter", () => {
-		const agent: AgentConfig = {
-			name: "test-runner",
-			description: "Test runner",
-			systemPrompt: "Validate changes",
-			systemPromptMode: "replace",
-			inheritProjectContext: false,
-			inheritSkills: false,
-			source: "project",
-			filePath: "/tmp/test-runner.md",
-			completionGuard: true,
-		};
-
-		const serialized = serializeAgent(agent);
-		assert.match(serialized, /completionGuard: true/);
-	});
-
-	it("parses completionGuard from discovered agent frontmatter", () => {
+describe("agent frontmatter removed completionGuard and mutationTools keys", () => {
+	it("ignores an agent file that still declares the removed guard keys", () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-agent-completion-guard-"));
 		tempDirs.push(dir);
 		const agentsDir = path.join(dir, ".pi", "agents");
@@ -1420,7 +1386,8 @@ describe("agent frontmatter completionGuard", () => {
 		fs.writeFileSync(path.join(agentsDir, "test-runner.md"), `---
 name: test-runner
 description: Test runner
-completionGuard: false
+completionGuard: true
+mutationTools: edit, write
 ---
 
 Validate changes
@@ -1428,8 +1395,29 @@ Validate changes
 
 		const result = discoverAgents(dir, "project");
 		const runner = result.agents.find((agent) => agent.name === "test-runner");
-		assert.equal(runner?.completionGuard, false);
-		assert.equal(runner?.extraFields?.completionGuard, undefined);
+		assert.ok(runner);
+		assert.equal("completionGuard" in (runner as object), false);
+		assert.equal("mutationTools" in (runner as object), false);
+		assert.equal(runner.extraFields?.completionGuard, "true");
+		assert.equal(runner.extraFields?.mutationTools, "edit, write");
+	});
+
+	it("round-trips the removed keys unchanged through management serialization", () => {
+		const agent: AgentConfig = {
+			name: "test-runner",
+			description: "Test runner",
+			systemPrompt: "Validate changes",
+			systemPromptMode: "replace",
+			inheritProjectContext: false,
+			inheritSkills: false,
+			source: "project",
+			filePath: "/tmp/test-runner.md",
+			extraFields: { completionGuard: "true", mutationTools: "edit, write" },
+		};
+
+		const serialized = serializeAgent(agent);
+		assert.match(serialized, /^completionGuard: true$/m);
+		assert.match(serialized, /^mutationTools: edit, write$/m);
 	});
 });
 

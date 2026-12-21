@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Message } from "@earendil-works/pi-ai";
 import type { AcceptanceRole, OutputMode, SavedOutputReference } from "../../shared/types.ts";
-import { hasMutationToolCapability } from "./completion-guard.ts";
+import { hasMutationToolCapability } from "./long-running-guard.ts";
 
 
 export interface SingleOutputSnapshot {

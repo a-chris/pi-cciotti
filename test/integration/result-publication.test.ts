@@ -197,7 +197,7 @@ describe("native runner result publication", { skip: !available ? "pi packages u
 				process.env.RESULT_PUBLICATION_TEST_ROOT = root;
 				mockPi.onCall({ output: "Indexed completion after capacity recovery" });
 				const receipt = executeAsyncSingle(id, {
-					agent: "worker", task: "Complete without a provider", agentConfig: makeAgent("worker", { completionGuard: false }),
+					agent: "worker", task: "Complete without a provider", agentConfig: makeAgent("worker"),
 					ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: sessionId, completionOwnerId: owner },
 					artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
 					shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), acceptance: false,

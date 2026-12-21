@@ -24,7 +24,7 @@ User and project instructions can tighten or loosen this authority, and the syst
 ## Evidence closes work
 
 A child saying it is done is not enough.
-Completion needs evidence: concrete outputs, changed files where change was expected, validation results, or an explicit blocked state (the fail-closed report children return when they cannot safely finish).
+Completion needs evidence: concrete outputs, validation results, or an explicit blocked state (the fail-closed report children return when they cannot safely finish).
 When behavior cannot be proven, the system fails closed instead of reporting optimistic success.
 
 ## Compose before inventing

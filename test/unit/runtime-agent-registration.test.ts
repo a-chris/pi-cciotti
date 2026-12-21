@@ -8,7 +8,7 @@ import { RUNTIME_AGENT_REGISTER_EVENT, registerAgent, registerAgentViaEvents, ty
 import { registerRuntimeAgentEventListener } from "../../src/agents/runtime-agent-events.ts";
 import { handleList, handleManagementAction } from "../../src/agents/agent-management.ts";
 import { discoverAgents, discoverAgentsAll } from "../../src/agents/agents.ts";
-import { clearRuntimeAgentsForPi, mergeRuntimeAgents } from "../../src/agents/runtime-agent-registry.ts";
+import { clearRuntimeAgentsForPi, mergeRuntimeAgents, type RuntimeAgentDefinition } from "../../src/agents/runtime-agent-registry.ts";
 
 const originalHome = process.env.HOME;
 const originalUserProfile = process.env.USERPROFILE;
@@ -120,6 +120,26 @@ describe("runtime agent registration", () => {
 		assert.equal(agent?.inheritProjectContext, true);
 		assert.equal(agent?.inheritGlobalContext, true);
 
+		registration.dispose();
+	});
+
+	it("silently ignores removed completionGuard and mutationTools keys in a runtime definition", () => {
+		const definition = {
+			description: "Runtime legacy helper",
+			systemPrompt: "Help at runtime.",
+			completionGuard: true,
+			mutationTools: ["edit"],
+		};
+		const registration = registerAgent({
+			pi,
+			name: "runtime-legacy-helper",
+			definition: definition as unknown as RuntimeAgentDefinition,
+		});
+
+		const agent = mergeRuntimeAgents(pi, discoverAgents(tempProject, "both")).agents.find((candidate) => candidate.name === "runtime-legacy-helper");
+		assert.equal(agent?.systemPrompt, "Help at runtime.");
+		assert.equal(agent !== undefined && "completionGuard" in agent, false);
+		assert.equal(agent !== undefined && "mutationTools" in agent, false);
 		registration.dispose();
 	});
 

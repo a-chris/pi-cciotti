@@ -6,6 +6,7 @@ import type { Details, SubagentState } from "../../shared/types.ts";
 import { resolveWaitToolConfig, waitForSubagents } from "./subagent-wait.ts";
 import type { WaitSubscriptionManager } from "./wait-subscriptions.ts";
 import { finalizeToolResult } from "../../extension/tool-result.ts";
+import { SUBAGENT_STRUCTURED_RESULT_SCHEMA } from "../../extension/structured-result.ts";
 
 /**
  * Parent-only one-line escape hatch: ordinary async runs already notify this
@@ -73,6 +74,7 @@ export function registerWaitTool(
 		label: "Background Wait",
 		description,
 		parameters: SubagentWaitParams,
+		outputSchema: SUBAGENT_STRUCTURED_RESULT_SCHEMA,
 		execute,
 	};
 	registerPinnedTool(pi, primaryTool);

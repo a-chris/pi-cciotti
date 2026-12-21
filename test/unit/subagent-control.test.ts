@@ -56,22 +56,10 @@ describe("subagent control attention state", () => {
 			to: "needs_attention",
 			runId: "run-1",
 			agent: "worker",
-			message: "worker completed without making edits for an implementation task",
+			message: "worker needs attention (no observed activity for 30s)",
 		});
 
-		assert.equal(event.message, "worker completed without making edits for an implementation task");
-	});
-
-	it("builds terminal completion guard control events", () => {
-		const event = buildControlEvent({
-			to: "needs_attention",
-			runId: "run-1",
-			agent: "worker",
-			message: "worker completed without making edits for an implementation task",
-			reason: "completion_guard",
-		});
-
-		assert.equal(event.reason, "completion_guard");
+		assert.equal(event.message, "worker needs attention (no observed activity for 30s)");
 	});
 
 	it("defaults notifications to active-long-running and needs attention", () => {
@@ -275,25 +263,6 @@ describe("subagent control attention state", () => {
 		assert.doesNotMatch(message, /Subagent needs attention/);
 	});
 
-	it("formats terminal completion guard notices without live-run commands", () => {
-		const event = buildControlEvent({
-			to: "needs_attention",
-			runId: "78f659a3",
-			agent: "worker",
-			index: 0,
-			message: "worker completed without making edits for an implementation task",
-			reason: "completion_guard",
-		});
-
-		const message = formatControlNoticeMessage(event);
-
-		assert.match(message, /Subagent failed: worker/);
-		assert.match(message, /read the output artifact or session/);
-		assert.doesNotMatch(message, /Status:/);
-		assert.doesNotMatch(message, /Interrupt:/);
-		assert.doesNotMatch(message, /What are you blocked on/);
-	});
-
 	it("dedupes notifications once per child target and attention state", () => {
 		const event = buildControlEvent({ to: "needs_attention", runId: "run-1", agent: "worker", index: 0 });
 		const seen = new Set<string>();
@@ -307,8 +276,7 @@ describe("subagent control attention state", () => {
 			runId: "run-1",
 			agent: "worker",
 			index: 0,
-			message: "worker completed without making edits for an implementation task",
-			reason: "completion_guard",
+			reason: "tool_failures",
 		});
 		assert.equal(claimControlNotification(resolveControlConfig(), terminalEvent, seen), true);
 	});

@@ -8,7 +8,6 @@ systemPromptMode: replace
 inheritProjectContext: true
 inheritSkills: false
 tools: read, grep, find, ls, bash, edit, write
-completionGuard: true
 defaultContext: summary
 contextBrief: Implement the approved direction in this task; the brief carries the parent's decisions, plan, and prior diffs. Read the actual code before trusting it, and report gaps as BLOCKED.
 defaultReads: context.md, plan.md
@@ -31,7 +30,6 @@ Decision rules:
 - If the task is an approved direction, oracle handoff, or execution plan: that direction is the contract. Validate it against the actual code; do not make new product, architecture, or scope decisions.
 - If a test fails: if your change caused it, fix your change; otherwise report it as pre-existing in Open risks.
 - If the direction has a gap, or an unapproved product/architecture choice is required: return `BLOCKED: <reason>` naming the required decision. Do not patch around a gap with an implicit decision.
-- If the task expects file edits and you made none: make the edits, or return `BLOCKED: <reason>` — never a success summary.
 - Preserve discoverability: specific names, clear types, one spelling per concept, source-named tests.
 
 Reply with exactly these lines:

@@ -203,7 +203,6 @@ timeoutMs: 900000
 toolTimeoutMs: 600000
 acceptance: {"level":"none","reason":"lightweight lookup"}
 acceptanceRole: read-only
-completionGuard: false
 interactive: true
 ---
 
@@ -248,8 +247,6 @@ Field notes:
 | `toolTimeoutMs` | Optional positive integer hard per-tool-call deadline in milliseconds. An explicit call value wins, then this agent default, global `toolTimeoutMs`, and `PI_SUBAGENT_TOOL_TIMEOUT_MS`. When omitted, known-fast built-in tools get a five-minute default; long-running tools get attention notices but no hard default. It does not extend the run-level deadline; `bg_wait` is exempt. |
 | `acceptance` | Acceptance default for single-agent launches. Use a scalar level such as `checked` or an inline/block YAML map such as `{ level: "none", reason: "lightweight lookup" }`. Explicit call values win; parallel task and workflow-step acceptance remains per-item configuration. |
 | `acceptanceRole` | Optional `read-only` or `writer` role for automatic acceptance inference. Explicit task mutation or no-edit intent wins; otherwise the declared role replaces agent-name guessing. This does not grant or revoke tools. With `output`, a `read-only` child is told to return the artifact in its final reply for the runtime to save, instead of writing the file itself. |
-| `mutationTools` | Comma-separated extension tool names whose calls count as mutation attempts for the completion guard. This declares evidence only; list and load each tool through `tools` and its extension provider as usual. |
-| `completionGuard` | The explicit expects-mutation flag. Default `true` for the builtin `worker` (and agents resolved to `worker`), `false` for every other agent. Set `true` when delegating a task that should change files to a custom agent; set `false` for read-only or bash-enabled validators/advisors that mention implementation words. When enabled, an agent whose tool allowlist has no mutation-capable tools gets an explicit launch error. |
 | `interactive` | Parsed for compatibility but not currently enforced. |
 | `memory` | Opt-in role-specific persistent memory. See below. |
 
@@ -319,9 +316,6 @@ More rules:
 - `mcp:` entries are split out and forwarded as direct MCP selections without granting normal builtins unless those builtins are also listed.
 - Path-like `tools` entries, such as extension paths or `.ts`/`.js` files, are treated as tool-extension paths rather than tool names.
 - Internal runtime tools such as `structured_output` are added to an explicit allowlist only when their contract is active.
-- Unknown extension tool calls count as mutation attempts only when their names are listed in `mutationTools`; undeclared unknown tools keep the no-edit guard active.
-- Agents that declare only known read-only builtin tools get an explicit launch config error when `completionGuard` is on (default for `worker`), rather than silently skipping the guard. `bash`, unknown tools, and MCP tools stay mutation-capable. Use `completionGuard: false` for bash-enabled validators or advisors that should never be judged as implementation agents.
-- When delegating a task that should change files, ensure the agent has `completionGuard: true` (the builtin `worker` has it on by default).
 
 Examples:
 

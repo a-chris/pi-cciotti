@@ -343,7 +343,7 @@ Results:
 - Result mode is explicit. Text remains literal even when it looks like JSON. Structured mode returns the separately captured, schema-validated JSON value.
 - Terminal usage reports input, output, cache-read, cache-write, cost, turns, tool calls, and duration alongside the effective model and thinking level when known.
 - Result projections are always on: `execution` (`status`, `success`, `exitCode`), `review` (status or `not-requested`), and `effects` (`fileMutation`) mirror the run's primary status fields for external consumers. There is no mode switch behind them.
-- The single completion contract fails closed: an implementation task with no file edits, an explicit acceptance rejection, or a missing acceptance report fails the run with structured evidence (acceptance ledger, `FileMutationEffect`, settlement diagnostic). Nothing auto-retries or auto-reviews; the parent decides the follow-up.
+- The single completion contract fails closed: an explicit acceptance rejection or a missing acceptance report fails the run with structured evidence (acceptance ledger, `FileMutationEffect`, settlement diagnostic). A child that completes without file edits does not fail for that alone; `FileMutationEffect` reports the outcome as diagnostic data only. Nothing auto-retries or auto-reviews; the parent decides the follow-up.
 
 Live update events are bounded progress snapshots, not patches, so consumers should replace the prior snapshot rather than merge it as a delta. Structured delegation coalesces heartbeats whose delegation-visible progress and recent output are unchanged; a duration-only heartbeat therefore does not produce another update. The terminal response remains authoritative for the complete result, error, and final usage details.
 
@@ -361,6 +361,24 @@ Constraints:
 - The detached RPC remains async-only; this API is foreground-only.
 
 Unversioned prompt-template payloads with `requestId`, `agent`, `task`, `context`, `model`, and `cwd` are rejected as legacy direct delegation. New integrations must use the structured owned-leaf request above. `pi-cciotti/delegation` is the canonical contract for extension integrations.
+
+## Tool results for programmatic callers
+
+`subagent`, `subagent_workflow`, `subagent_control`, and `bg_wait` declare an `outputSchema` and return a matching `structuredContent`. Pi hands that value to codemode scripts and other programmatic callers instead of the tool's text content, so a script can launch a fan-out, inspect what came back, and pass on only what it needs without parsing prose or the model-facing summary. Nothing about this reaches the model: `outputSchema` is not part of a tool's parameter declaration, and Pi never sends `structuredContent` in a turn.
+
+```ts
+{ mode: "single" | "workflow" | "management", runId?, background?, asyncId?, timedOut?, stopped?,
+  results: [{ index, agent, workflowKey?, status, success, exitCode, error?, blocked?,
+              artifactOutputPath?, savedOutputPath?, sessionFile?, structuredOutputPath? }],
+  completions?: [{ runId, agent?, state?, success?, archivePath? }],
+  wait?: { timedOut: true, activeRunIds } }
+```
+
+`status` is the same `ExecutionProjection` status the parent's own evidence reads (`completed`, `failed`, `partial`, `paused`, `stopped`, `detached`, `blocked`), so a `BLOCKED:` child is `blocked` here and `blocked` carries the reason. `results` is empty on a pure wait or a management action; `completions` is the async terminal trail; child prose stays in `content` and on the artifact paths, never duplicated here.
+
+`details` and `structuredContent` are separate on purpose: `details` is the full internal payload the renderers and state reconstruction read, `structuredContent` is the small, stable caller contract. Do not collapse them, and do not read `details` from a script.
+
+A logical failure stays an `isError` result rather than a thrown error. The model sees the same error text either way, but throwing replaced the result with a message and dropped `details` and `structuredContent`; an `isError` result keeps both for the UI and for programmatic callers. A failed child therefore still hands its status, reason, and artifact paths to a script.
 
 ## Capability ceilings
 

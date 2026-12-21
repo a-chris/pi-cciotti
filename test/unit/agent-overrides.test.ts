@@ -381,8 +381,6 @@ describe("builtin agent overrides", () => {
 						inheritSkills: true,
 						acceptanceRole: "writer",
 						subagentOnlyExtensions: ["./tools/child-review.ts"],
-						mutationTools: ["replace", "undo_last_replace"],
-						completionGuard: false,
 					},
 				},
 			},
@@ -399,8 +397,6 @@ describe("builtin agent overrides", () => {
 		assert.equal(reviewer.inheritSkills, true);
 		assert.equal(reviewer.acceptanceRole, "writer");
 		assert.deepEqual(reviewer.subagentOnlyExtensions, ["./tools/child-review.ts"]);
-		assert.deepEqual(reviewer.mutationTools, ["replace", "undo_last_replace"]);
-		assert.equal(reviewer.completionGuard, false);
 		assert.equal(reviewer.override?.scope, "user");
 		assert.equal(reviewer.override?.path, path.join(tempHome, ".pi", "agent", "settings.json"));
 	});
@@ -791,7 +787,6 @@ describe("builtin agent overrides", () => {
 						tools: ["bash", "mcp:xcodebuild_list_sims"],
 						skills: ["tdd"],
 						subagentOnlyExtensions: ["./tools/child-review.ts"],
-						completionGuard: false,
 					},
 				},
 			},
@@ -816,7 +811,6 @@ describe("builtin agent overrides", () => {
 		assert.deepEqual(implementer.mcpDirectTools, ["xcodebuild_list_sims"]);
 		assert.deepEqual(implementer.skills, ["tdd"]);
 		assert.deepEqual(implementer.subagentOnlyExtensions, ["./tools/child-review.ts"]);
-		assert.equal(implementer.completionGuard, false);
 		assert.equal(implementer.override?.scope, "project");
 		assert.equal(implementer.override?.path, path.join(tempProject, ".pi", "settings.json"));
 	});
@@ -883,12 +877,11 @@ describe("builtin agent overrides", () => {
 						defaultContext: "fork",
 						acceptanceRole: "writer",
 						systemPrompt: "Override prompt",
-						completionGuard: true,
 					},
 				},
 			},
 		});
-		writeProjectAgent(tempProject, "implementer", `---\nname: implementer\ndescription: TDD implementer\noutput: artifacts/explicit.md\noutputMode: inline\ndefaultReads: explicit.md\nmodel: google/gemini-3-pro\nfast: false\nthinking: medium\ntools: read, mcp:local_tool\nskills: agent-skill\ninheritProjectContext: false\ndefaultContext: fresh\nacceptanceRole: read-only\ncompletionGuard: false\n---\n\nDrive the failing test first.\n`);
+		writeProjectAgent(tempProject, "implementer", `---\nname: implementer\ndescription: TDD implementer\noutput: artifacts/explicit.md\noutputMode: inline\ndefaultReads: explicit.md\nmodel: google/gemini-3-pro\nfast: false\nthinking: medium\ntools: read, mcp:local_tool\nskills: agent-skill\ninheritProjectContext: false\ndefaultContext: fresh\nacceptanceRole: read-only\n---\n\nDrive the failing test first.\n`);
 
 		const implementer = discoverAgents(tempProject, "both").agents.find((agent) => agent.name === "implementer");
 		assert.ok(implementer);
@@ -905,7 +898,6 @@ describe("builtin agent overrides", () => {
 		assert.equal(implementer.defaultContext, "fork");
 		assert.equal(implementer.acceptanceRole, "writer");
 		assert.equal(implementer.systemPrompt, "Override prompt");
-		assert.equal(implementer.completionGuard, true);
 		assert.equal(implementer.override?.scope, "project");
 	});
 
@@ -1056,27 +1048,6 @@ describe("builtin agent overrides", () => {
 		}
 	});
 
-	it("surfaces malformed completion guard override values", () => {
-		const settingsPath = path.join(tempHome, ".pi", "agent", "settings.json");
-		writeJson(settingsPath, {
-			subagents: {
-				agentOverrides: {
-					reviewer: {
-						completionGuard: "false",
-					},
-				},
-			},
-		});
-
-		assert.throws(
-			() => discoverAgents(tempProject, "both"),
-			(error: unknown) => error instanceof Error
-				&& error.message.includes(settingsPath)
-				&& error.message.includes("reviewer")
-				&& error.message.includes("completionGuard"),
-		);
-	});
-
 	it("rejects unsupported outputMode override values", () => {
 		const settingsPath = path.join(tempHome, ".pi", "agent", "settings.json");
 		for (const outputMode of ["artifact-only", false]) {
@@ -1155,7 +1126,6 @@ describe("builtin agent overrides", () => {
 				tools: ["bash"],
 				mcpDirectTools: ["xcodebuild_list_sims"],
 				subagentOnlyExtensions: ["./tools/base-child.ts"],
-				completionGuard: false,
 			},
 			{
 				description: "Override description",
@@ -1174,7 +1144,6 @@ describe("builtin agent overrides", () => {
 				tools: undefined,
 				mcpDirectTools: undefined,
 				subagentOnlyExtensions: undefined,
-				completionGuard: true,
 			},
 		);
 
@@ -1192,7 +1161,6 @@ describe("builtin agent overrides", () => {
 			skills: false,
 			tools: false,
 			subagentOnlyExtensions: false,
-			completionGuard: true,
 		});
 		assert.ok(override);
 		fs.mkdirSync(path.join(tempProject, ".pi"), { recursive: true });
@@ -1212,12 +1180,5 @@ describe("builtin agent overrides", () => {
 			{ description: "   " } as Parameters<typeof buildBuiltinOverrideConfig>[1],
 		);
 		assert.equal(whitespaceDescription, undefined);
-
-		// A base that omits completionGuard is off; a draft opting in is a real change and must be recorded.
-		const optedIn = buildBuiltinOverrideConfig(
-			{ description: "Base description" },
-			{ completionGuard: true },
-		);
-		assert.equal(optedIn?.completionGuard, true);
 	});
 });

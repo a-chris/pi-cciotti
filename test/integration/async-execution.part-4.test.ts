@@ -73,7 +73,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 					agent: "worker",
 					task: "Do work",
 					worktree: true,
-					agentConfig: makeAgent("worker", { completionGuard: false }),
+					agentConfig: makeAgent("worker"),
 					ctx: { pi: { events: bus }, cwd: repo, currentSessionId: "session-1" },
 					artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
 					shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), acceptance: false,
@@ -179,7 +179,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			const receipt = executeAsyncSingle(id, {
 				agent: "worker",
 				task: "Discover the allocated worktree path",
-				agentConfig: makeAgent("worker", { completionGuard: false }),
+				agentConfig: makeAgent("worker"),
 				ctx: { pi: { events: { emit() {} } }, cwd: repo, currentSessionId: "session-1" },
 				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
 				shareEnabled: false,
@@ -539,7 +539,6 @@ setTimeout(() => process.exit(90), 15000).unref();
 			assert.equal(child?.success, false);
 			assert.match(diagnostic, /^Subagent produced no output after terminal assistant stopReason "aborted"\./);
 			assert.match(diagnostic, new RegExp(`Required file-only output was not produced: ${escapeRegExp(outputPath)}`));
-			assert.doesNotMatch(diagnostic, /completed without making edits/);
 			assert.equal(child?.effects?.fileMutation?.status, "observed");
 			assert.equal(child?.effects?.fileMutation?.attempted, true);
 			assert.deepEqual(child?.effects?.fileMutation?.evidence?.changedFiles, ["input.md"]);
@@ -551,7 +550,6 @@ setTimeout(() => process.exit(90), 15000).unref();
 			assert.equal(status.steps?.[0]?.activityState, "needs_attention");
 			assert.equal(status.steps?.[0]?.error, diagnostic);
 			const eventsText = fs.readFileSync(path.join(ASYNC_DIR, id, "events.jsonl"), "utf-8");
-			assert.doesNotMatch(eventsText, /completed without making edits/);
 		} finally {
 			removeTempDir(repo);
 		}
@@ -601,13 +599,11 @@ setTimeout(() => process.exit(90), 15000).unref();
 		assert.equal(child?.success, false);
 		assert.match(diagnostic, /^Subagent produced no output after terminal assistant stopReason "aborted"\./);
 		assert.match(diagnostic, /Required file-only output was not produced/);
-		assert.doesNotMatch(diagnostic, /completed without making edits/);
 		assert.equal(child?.effects?.settlementDiagnostic?.requiredOutput?.missing, true);
 		assert.equal(child?.effects?.settlementDiagnostic?.finalTextPresent, true);
 		assert.equal(fs.existsSync(outputPath), false);
 
 		const eventsText = fs.readFileSync(path.join(ASYNC_DIR, id, "events.jsonl"), "utf-8");
-		assert.doesNotMatch(eventsText, /completed without making edits/);
 	});
 
 	it("reports bounded compaction failure context when file-only output is missing", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {

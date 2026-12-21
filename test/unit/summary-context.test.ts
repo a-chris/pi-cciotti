@@ -121,6 +121,27 @@ describe("parseBriefResponse", () => {
 		assert.throws(() => parseBriefResponse('{"other":"x"}'), /empty brief/);
 	});
 
+	it("accepts a brief wrapped in a markdown code fence", () => {
+		assert.equal(parseBriefResponse('```json\n{"brief":"Do Y."}\n```'), "Do Y.");
+		assert.equal(parseBriefResponse('```\n{"brief":"Do Y."}\n```'), "Do Y.");
+		assert.equal(parseBriefResponse('```JSON\n{"brief":"Do Y."}\n```'), "Do Y.");
+		assert.equal(parseBriefResponse('```{"brief":"Do Y."}```'), "Do Y.");
+	});
+
+	it("accepts a fenced brief surrounded by prose", () => {
+		assert.equal(parseBriefResponse('Here is the brief:\n\n```json\n{"brief":"Do Y."}\n```\n\nDone.'), "Do Y.");
+	});
+
+	it("keeps briefs whose own text contains backticks intact on the strict path", () => {
+		const brief = "Run `npm test` and check the ```json fence``` handling.";
+		assert.equal(parseBriefResponse(JSON.stringify({ brief })), brief);
+	});
+
+	it("still rejects fenced garbage and a fenced wrong shape", () => {
+		assert.throws(() => parseBriefResponse("```json\nnot json\n```"), /invalid JSON/);
+		assert.throws(() => parseBriefResponse('```json\n{"other":"x"}\n```'), /empty brief/);
+	});
+
 	it("returns an oversized brief in full instead of rejecting it", () => {
 		const long = "x".repeat(20_000);
 		assert.equal(parseBriefResponse(JSON.stringify({ brief: long })), long);

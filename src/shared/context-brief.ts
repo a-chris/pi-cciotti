@@ -163,13 +163,36 @@ function resolveBriefModel(ctx: ExtensionContext, config?: SummaryContextConfig)
 	return { baseModel: `${ctx.model.provider}/${ctx.model.id}`, provider: ctx.model.provider, id: ctx.model.id };
 }
 
+/**
+ * Models routinely wrap a JSON reply in a ```json fence, sometimes with prose
+ * around it. The fence is presentation, not content, so it must not fail the
+ * brief: unwrap the first fenced block. Only ever consulted after the raw reply
+ * failed to parse, so a brief whose own text contains backticks still parses
+ * verbatim from the strict path.
+ */
+const FENCED_JSON_BLOCK = /```[ \t]*([A-Za-z0-9_+-]*)[ \t]*\r?\n?([\s\S]*?)```/u;
+
+function unwrapFencedJson(raw: string): string | undefined {
+	const body = FENCED_JSON_BLOCK.exec(raw)?.[2]?.trim();
+	return body ? body : undefined;
+}
+
 export function parseBriefResponse(raw: string): string {
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(raw);
 	} catch (error) {
-		const cause = error instanceof Error ? error : new Error(String(error));
-		throw new Error(`Context brief generation returned invalid JSON: ${cause.message}`, { cause });
+		const unfenced = unwrapFencedJson(raw);
+		if (unfenced === undefined) {
+			const cause = error instanceof Error ? error : new Error(String(error));
+			throw new Error(`Context brief generation returned invalid JSON: ${cause.message}`, { cause });
+		}
+		try {
+			parsed = JSON.parse(unfenced);
+		} catch (innerError) {
+			const cause = innerError instanceof Error ? innerError : new Error(String(innerError));
+			throw new Error(`Context brief generation returned invalid JSON: ${cause.message}`, { cause });
+		}
 	}
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.keys(parsed).length !== 1) {
 		throw new Error("Context brief generation returned an invalid summary shape; expected exactly {\"brief\":\"...\"}.");

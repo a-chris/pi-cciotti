@@ -1,66 +1,85 @@
+import type { Message } from "@earendil-works/pi-ai";
 import type {
 	FileMutationEffect,
 	SettlementDiagnostic,
 	TrackedMutationEvidence,
 } from "../../shared/types.ts";
-import type { CompletionMutationGuardResult } from "./completion-guard.ts";
-
-export const MISSING_IMPLEMENTATION_MUTATION_MESSAGE = "Subagent completed without making edits for an implementation task.";
-export const MISSING_IMPLEMENTATION_MUTATION_ERROR = `${MISSING_IMPLEMENTATION_MUTATION_MESSAGE}\nIt appears to have returned planning or scratchpad output instead of applying changes.`;
+import { isMutatingTool } from "./long-running-guard.ts";
 
 export interface CompletionEvidencePlan {
-	guardTriggered: boolean;
-	guardBlocked: boolean;
 	mutationExpected: boolean;
 	mutationAttempted: boolean;
-	fileMutation?: FileMutationEffect;
-	legacyFailureError?: string;
+	fileMutation: FileMutationEffect;
 }
 
 export function planCompletionEvidence(input: {
-	guard?: CompletionMutationGuardResult;
-	guardTriggered?: boolean;
-	completionGuardEnabled: boolean;
 	mutationCapable: boolean;
 	mutationAttemptObserved: boolean;
 	mutationEvidence?: TrackedMutationEvidence;
+	message?: string;
 }): CompletionEvidencePlan {
-	const guardBlocked = input.guard?.blocked === true;
-	const guardTriggered = input.guardTriggered
-		?? (input.guard?.triggered === true && !input.mutationAttemptObserved);
-	const mutationExpected = input.guard?.expectedMutation
-		?? (input.completionGuardEnabled && input.mutationCapable);
-	const mutationAttempted = input.guard?.attemptedMutation === true || input.mutationAttemptObserved;
-	const fileMutation = input.guard
-		? {
-			status: guardBlocked
-				? "blocked" as const
-				: input.guard.expectedMutation
-					? guardTriggered
-						? "missing" as const
-						: "observed" as const
-					: "not-applicable" as const,
-			expected: input.guard.expectedMutation,
-			attempted: guardBlocked ? false : mutationAttempted,
-			...(input.mutationEvidence ? { evidence: input.mutationEvidence } : {}),
-			...(guardBlocked && input.guard.message ? { message: input.guard.message } : {}),
-			...(guardTriggered ? { message: MISSING_IMPLEMENTATION_MUTATION_MESSAGE } : {}),
-		}
-		: undefined;
 	return {
-		guardTriggered,
-		guardBlocked,
-		mutationExpected,
-		mutationAttempted,
-		fileMutation,
-		legacyFailureError: guardTriggered
-			? MISSING_IMPLEMENTATION_MUTATION_ERROR
-			: undefined,
+		mutationExpected: input.mutationCapable,
+		mutationAttempted: input.mutationAttemptObserved,
+		fileMutation: {
+			status: input.mutationAttemptObserved ? "observed" : "not-applicable",
+			expected: input.mutationCapable,
+			attempted: input.mutationAttemptObserved,
+			...(input.message ? { message: input.message } : {}),
+			...(input.mutationEvidence ? { evidence: input.mutationEvidence } : {}),
+		},
 	};
 }
 
+// Cursor native edit/write often land as thinking traces (inactive_trace /
+// transcript_trace) rather than toolCall parts when native tool replay is off
+// or the tool is inactive in context. Match pi-cursor-sdk display labels.
+const CURSOR_FILE_MUTATION_THINKING =
+	/(?:^|\n)\s*Cursor (?:edit|write)\s*:/i;
+
+function hasCheckpointMutationEvidence(message: Message): boolean {
+	const record = message as unknown as {
+		role?: string;
+		type?: string;
+		customType?: unknown;
+		data?: unknown;
+		details?: unknown;
+	};
+	if ((record.role !== "custom" && record.type !== "custom") || record.customType !== "pi-checkpoint") return false;
+	const details = typeof record.details === "object" && record.details !== null && !Array.isArray(record.details)
+		? record.details as Record<string, unknown>
+		: undefined;
+	const data = typeof record.data === "object" && record.data !== null && !Array.isArray(record.data)
+		? record.data as Record<string, unknown>
+		: typeof details?.beforeCommit === "string" || typeof details?.afterCommit === "string"
+			? details
+			: details?.data && typeof details.data === "object" && !Array.isArray(details.data)
+				? details.data as Record<string, unknown>
+				: undefined;
+	return typeof data?.beforeCommit === "string"
+		&& typeof data.afterCommit === "string"
+		&& data.beforeCommit !== data.afterCommit;
+}
+
+/** Transcript-side mutation evidence the live tool-event stream can miss: checkpoint commit pairs, Cursor thinking traces, and replayed tool calls. */
+export function hasTranscriptMutationEvidence(messages: readonly Message[]): boolean {
+	for (const message of messages) {
+		if (hasCheckpointMutationEvidence(message)) return true;
+		if (message.role !== "assistant") continue;
+		for (const part of message.content) {
+			if (part.type === "thinking" && CURSOR_FILE_MUTATION_THINKING.test(part.thinking)) return true;
+			if (part.type !== "toolCall") continue;
+			const args = typeof part.arguments === "object" && part.arguments !== null && !Array.isArray(part.arguments)
+				? part.arguments as Record<string, unknown>
+				: {};
+			if (isMutatingTool(part.name, args)) return true;
+		}
+	}
+	return false;
+}
+
 export function projectSettlementDiagnostic(
-	plan: Pick<CompletionEvidencePlan, "guardTriggered" | "guardBlocked" | "mutationExpected" | "mutationAttempted">,
+	plan: Pick<CompletionEvidencePlan, "mutationExpected" | "mutationAttempted">,
 	input: {
 		terminalFailed: boolean;
 		finalTextPresent: boolean;
@@ -69,7 +88,7 @@ export function projectSettlementDiagnostic(
 		afterCompactionSettlement?: boolean;
 	},
 ): SettlementDiagnostic | undefined {
-	if (!input.terminalFailed && !plan.guardTriggered && !plan.guardBlocked) return undefined;
+	if (!input.terminalFailed) return undefined;
 	return {
 		finalTextPresent: input.finalTextPresent,
 		mutation: {

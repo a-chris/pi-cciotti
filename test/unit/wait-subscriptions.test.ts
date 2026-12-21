@@ -118,7 +118,7 @@ describe("non-blocking wait subscriptions", () => {
 				updatedAt: Date.now(),
 				children: [{ agent: "worker", index: 0, status: "detached" }],
 			}]]);
-			const registered: Array<{ name: string; description: string; execute: (...args: unknown[]) => Promise<{ content: Array<{ text?: string }>; isError?: boolean }> }> = [];
+			const registered: Array<{ name: string; description: string; execute: (...args: unknown[]) => Promise<{ content: Array<{ type: string; text?: string }>; isError?: boolean; details?: unknown }> }> = [];
 			registerWaitTool({
 				events: new TestBus(),
 				registerTool(value: unknown) { registered.push(value as typeof registered[number]); },
@@ -126,10 +126,12 @@ describe("non-blocking wait subscriptions", () => {
 				arm() { throw new Error("headless calls must not arm subscriptions"); },
 			});
 			assert.deepEqual(registered.map((entry) => entry.name), ["bg_wait"]);
-			await assert.rejects(
-				registered[0]!.execute("wait", { id: "run-headless", nonBlocking: true }, undefined, undefined, { hasUI: false }),
-				/long-lived interactive subagent runtime/,
-			);
+			// A headless non-blocking request is refused as an isError result rather than a
+			// thrown error, so the refusal still carries details and structured content.
+			const refused = await registered[0]!.execute("wait", { id: "run-headless", nonBlocking: true }, undefined, undefined, { hasUI: false });
+			assert.equal(refused.isError, true);
+			assert.match(textOf(refused), /long-lived interactive subagent runtime/);
+			assert.ok(refused.details, "a refused wait must keep its details");
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}

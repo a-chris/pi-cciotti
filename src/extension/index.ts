@@ -67,6 +67,7 @@ import { SUBAGENT_CONTROL_DESCRIPTION, SUBAGENT_DELEGATION_DESCRIPTION, SUBAGENT
 import { resolveDelegationLevel } from "../policy/delegation-level.ts";
 import { formatWorkflowPreflightSummary, normalizeWorkflowPreflight } from "../workflows/workflow-preflight.ts";
 import { finalizeToolResult } from "./tool-result.ts";
+import { SUBAGENT_STRUCTURED_RESULT_SCHEMA } from "./structured-result.ts";
 import { collectGoalContinuationNotices } from "../missions/goal-driver.ts";
 import { restoreForegroundRunHistory } from "../runs/foreground/foreground-history.ts";
 import { resolveMissionStoreLocation } from "../missions/store.ts";
@@ -704,6 +705,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		description: SUBAGENT_DELEGATION_DESCRIPTION,
 		...buildSubagentToolPromptMetadata(delegationLevel),
 		parameters: SubagentDelegationParams,
+		outputSchema: SUBAGENT_STRUCTURED_RESULT_SCHEMA,
 
 		// When bg_wait is enabled it stays registered and callable, but its declaration
 		// is hidden from the parent model-facing surface; the one-line parent escape
@@ -745,6 +747,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		label: "Subagent Workflow",
 		description: SUBAGENT_WORKFLOW_DESCRIPTION,
 		parameters: SubagentWorkflowParams,
+		outputSchema: SUBAGENT_STRUCTURED_RESULT_SCHEMA,
 
 		async execute(id, params, signal, onUpdate, ctx) {
 			// SAFETY: SubagentWorkflowParams feeds this tool, so params already
@@ -786,6 +789,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		label: "Subagent Control",
 		description: SUBAGENT_CONTROL_DESCRIPTION,
 		parameters: SubagentControlParams,
+		outputSchema: SUBAGENT_STRUCTURED_RESULT_SCHEMA,
 
 		async execute(id, params, signal, onUpdate, ctx) {
 			// SAFETY: SubagentControlParams feeds this tool, so params already

@@ -62,12 +62,21 @@ describe("delegation level policy", () => {
 	it("pins the default level's authority sentence verbatim", () => {
 		// The default guideline is the authority every unset install runs with, so it
 		// is pinned verbatim. `standard` was deliberately loosened from the shipped
-		// "do not invoke unless requested" gate, so a future change to the default's
-		// authority must show up as this test's diff, not as silent drift.
+		// "do not invoke unless requested" gate, and later gained the orchestrator
+		// (brain) identity, so a future change to the default's authority must show
+		// up as this test's diff, not as silent drift.
 		assert.equal(
 			delegationLevelGuideline("standard"),
-			"Delegation level 'standard': be willing to invoke subagents for moderate or complex work when it materially helps while keeping decisions and final acceptance.",
+			"Delegation level 'standard': you are the orchestrator — hold intent, decisions, synthesis, and final acceptance, and delegate moderate or complex bounded execution to subagents when it materially helps instead of doing it yourself.",
 		);
+	});
+
+	it("gives every level the orchestrator identity while keeping thresholds distinct", () => {
+		for (const level of DELEGATION_LEVELS) {
+			const guideline = delegationLevelGuideline(level);
+			assert.match(guideline, /you are the orchestrator.*hold intent, decisions, synthesis, and final acceptance/, `${level} must carry the brain identity`);
+			assert.ok(Buffer.byteLength(guideline) < 400, `${level} guideline too long: ${guideline}`);
+		}
 	});
 
 	it("rejects an unknown level when validating config", () => {

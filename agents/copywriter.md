@@ -9,7 +9,6 @@ inheritProjectContext: true
 inheritGlobalContext: false
 inheritSkills: true
 defaultContext: fresh
-completionGuard: false
 acceptanceRole: read-only
 async: true
 ---

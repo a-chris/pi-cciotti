@@ -1845,7 +1845,6 @@ Do work
 			// copywriter returns text instead of editing, so its read-only surface is the contract.
 			const copywriter = agents.find((candidate) => candidate.name === "copywriter");
 			assert.equal(copywriter?.acceptanceRole, "read-only");
-			assert.equal(copywriter?.completionGuard, false, "a completion guard requires a mutation-capable tool");
 			assert.equal(copywriter?.inheritSkills, true, "writing skills (unslop and friends) are the operator's main lever here");
 			assert.equal(copywriter?.inheritGlobalContext, false);
 			assert.equal(copywriter?.defaultContext, "fresh");

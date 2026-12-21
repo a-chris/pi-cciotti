@@ -367,6 +367,8 @@ describe("generateContextBrief cache-aware replay", () => {
 			assert.equal(request.options.sessionId, "session-uuid");
 			assert.equal(request.options.maxTokens, 16_256);
 			assert.equal("reasoning" in request.options, false, "reasoning stays off without a captured level");
+			// SAFETY: the pinned dev pi-ai types predate thread continuation, so the flag is read structurally.
+			assert.equal((request.options as { disableContinuation?: boolean }).disableContinuation, true, "the replay must not adopt the parent's provider thread state");
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}

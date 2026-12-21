@@ -85,11 +85,15 @@ export function decodeTools(payload: unknown): Tool[] | undefined {
 }
 
 /**
- * Reverse-map Anthropic payload messages into pi-ai `Message[]`. This is the
- * byte-truth source: whatever pi-ai's own pipeline produced for the parent is
- * what the provider cached, so replaying the payload's messages — rather than
- * re-deriving them from `context` events — keeps the prefix identical by
- * construction and immune to pi/pi-ai pipeline drift.
+ * Reverse-map Anthropic payload messages into pi-ai `Message[]`. The payload is
+ * the full logical request pi built for the parent — after pi's own
+ * transform/convert pipeline, before any provider-side thinning — so its
+ * messages are the parent's whole prefix, and replaying them (rather than
+ * re-deriving them from `context` events) keeps the prefix identical by content
+ * and immune to pi/pi-ai pipeline drift. pi-ai may thin the wire body after
+ * `onPayload` (with Anthropic message threads, `prepareThreadRequest` drops
+ * `system`/`tools` and sends only the message delta), but the provider's prompt
+ * cache is content-based, so the decoded prefix is what the cache holds.
  *
  * Managed-effort models (`supportsMidConvoEffort`) carry synthetic
  * `{role:"system",content:[],output_config:{effort}}` messages: one before each
@@ -346,11 +350,19 @@ function parentSessionId(state: SubagentState, ctx: ExtensionContext): string | 
 }
 
 /**
- * Register the parent-only capture. `before_provider_request` carries the exact
- * payload the provider saw; every decoder (system prompt, tools, messages) must
- * succeed before the single slot is replaced. The `context` event is deliberately
- * not used: its AgentMessage[] predates pi's own transform/convert pipeline, so a
- * replay built from it diverges from the bytes the provider actually cached.
+ * Register the parent-only capture. `before_provider_request` carries the full
+ * logical request pi built — after pi's transform/convert pipeline and before
+ * any provider-side thinning; every decoder (system prompt, tools, messages)
+ * must succeed before the single slot is replaced. pi may thin the wire body
+ * after `onPayload` (Anthropic message threads drop `system`/`tools` and send
+ * only the message delta; Codex's WebSocket does similarly), but the provider
+ * caches the logical prefix by content, so the replay reproduces the cached
+ * prefix rather than a delta wire body. This depends on pi invoking `onPayload`
+ * pre-thinning: if a future pi reorders that, the payload arrives wire-shaped,
+ * the decoders fail closed (the slot is kept, then expires to the preview
+ * path). The `context` event is deliberately not used: its AgentMessage[]
+ * predates pi's own transform/convert pipeline, so a replay built from it
+ * diverges from the request pi actually sent.
  */
 export function registerProviderContextCapture(pi: ExtensionAPI, state: SubagentState): void {
 	// SAFETY: pi.on is overloaded by event name; narrow it to the three handlers this module registers.

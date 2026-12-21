@@ -306,6 +306,28 @@ describe("parent-only provider context capture", () => {
 		assert.equal(state.providerContextCapture, previous);
 	});
 
+	it("fails closed on a thinned threaded wire payload and keeps the parent's full-prefix capture", () => {
+		const pi = fakePi();
+		const state = fakeState();
+		registerProviderContextCapture(pi as unknown as ExtensionAPI, state);
+		const ctx = fakeContext();
+		pi.emit("before_provider_request", { payload: anthropicPayload() }, ctx);
+		const previous = state.providerContextCapture;
+		assert.equal(previous?.captured?.systemPrompt, "SYSTEM PROMPT");
+		// With Anthropic message threads on, pi-ai thins the wire body after `onPayload`:
+		// no system prompt, no tools, and only the message delta. Should that ordering ever
+		// invert, the decoders must reject the payload instead of replacing the full prefix.
+		const threaded = {
+			model: "claude-sonnet-4-5",
+			thread: { type: "continue" },
+			messages: [{ role: "user", content: [{ type: "text", text: "parent turn" }] }],
+		};
+		assert.equal(decodeSystemPrompt(threaded), undefined);
+		assert.equal(decodeTools(threaded), undefined);
+		pi.emit("before_provider_request", { payload: threaded }, ctx);
+		assert.equal(state.providerContextCapture, previous);
+	});
+
 	it("invalidates the capture when the selected model changes", () => {
 		const pi = fakePi();
 		const state = fakeState();

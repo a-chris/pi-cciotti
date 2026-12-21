@@ -235,15 +235,6 @@ export function formatControlNudge(event: ControlEvent): string {
 
 export function formatControlNoticeMessage(event: ControlEvent): string {
 	const runTarget = event.runId;
-	if (event.reason === "completion_guard") {
-		return [
-			`Subagent failed: ${event.agent}`,
-			`Run: ${runTarget}${event.index !== undefined ? ` step ${event.index + 1}` : ""}`,
-			`Signal: ${event.message}`,
-			"Next: read the output artifact or session from the subagent result, then retry with a more explicit implementation prompt or handle the fix directly.",
-		].filter((line): line is string => Boolean(line)).join("\n");
-	}
-
 	const nudgeMessage = formatControlNudge(event);
 	const steerCommand = `subagent_control({ action: "steer", id: "${runTarget}", message: ${JSON.stringify(nudgeMessage)} })`;
 	const nestedResumeCommand = `subagent_control({ action: "resume", id: "${runTarget}", message: ${JSON.stringify(nudgeMessage)} })`;

@@ -323,7 +323,7 @@ describe("async status helpers", () => {
 					execution: { status: "completed", success: true, exitCode: 0 },
 					acceptance: { status: "rejected", effectiveAcceptance: { level: "checked", explicit: true } },
 					review: { status: "not-requested" },
-					effects: { fileMutation: { status: "missing", expected: true, attempted: false } },
+					effects: { fileMutation: { status: "observed", expected: true, attempted: false } },
 				}],
 			});
 
@@ -332,7 +332,7 @@ describe("async status helpers", () => {
 			assert.deepEqual(step?.execution, { status: "completed", success: true, exitCode: 0 });
 			assert.equal(step?.acceptance?.status, "rejected");
 			assert.equal(step?.review?.status, "not-requested");
-			assert.equal(step?.effects?.fileMutation?.status, "missing");
+			assert.equal(step?.effects?.fileMutation?.status, "observed");
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}

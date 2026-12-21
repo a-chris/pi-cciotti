@@ -8,7 +8,7 @@ describe("classifyTaskMutationIntent", () => {
 		assert.equal(classifyTaskMutationIntent("worker", "Research the current code path and patch the bug").kind, "implementation");
 	});
 
-	it("does not broaden the shared completion-guard classifier for role-only path patches", () => {
+	it("does not broaden the shared mutation-intent classifier for role-only path patches", () => {
 		assert.equal(classifyTaskMutationIntent("worker", "Patch src/auth.ts").kind, "unknown");
 	});
 

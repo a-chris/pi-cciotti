@@ -1052,22 +1052,9 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		}
 	});
 
-	it("rejects implementation runs without mutation-capable tools before spawn", async () => {
-		mockPi.onCall({ output: "should not spawn" });
-		const agents = [makeAgent("worker", { tools: ["read", "grep", "find", "ls"], completionGuard: true })];
-
-		const result = await runSync(tempDir, agents, "worker", "Implement the approved file changes", {
-			runId: "readonly-contract-run",
-		});
-
-		assert.equal(result.exitCode, 1);
-		assert.match(result.error ?? "", /no mutation-capable tools/);
-		assert.equal(mockPi.callCount(), 0);
-		});
-
-	it("fails implementation runs that complete without mutation attempts", async () => {
+	it("reports a no-edit implementation run as diagnostic evidence instead of failing it", async () => {
 		mockPi.onCall({ output: "Validation:\nlet rawFilename = params.filename.trim();" });
-		const agents = [makeAgent("worker", { completionGuard: true })];
+		const agents = [makeAgent("worker")];
 		const controlEvents: Array<{ message: string }> = [];
 
 		const result = await runSync(tempDir, agents, "worker", "Implement the approved file changes", {
@@ -1075,16 +1062,14 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 			onControlEvent: (event: { message: string }) => controlEvents.push(event),
 		});
 
-		assert.equal(result.exitCode, 1);
-		assert.match(result.error ?? "", /completed without making edits/);
+		assert.equal(result.exitCode, 0);
+		assert.equal(result.progress.status, "completed");
 		assert.equal(result.finalOutput, "Validation:\nlet rawFilename = params.filename.trim();");
-		assert.equal(result.progress.status, "failed");
-		assert.deepEqual(controlEvents.map((event) => event.message), [
-			"worker completed without making edits for an implementation task",
-		]);
-		assert.deepEqual(result.controlEvents?.map((event) => event.message), [
-			"worker completed without making edits for an implementation task",
-		]);
+		assert.equal(result.effects?.fileMutation?.status, "not-applicable");
+		assert.equal(result.effects?.fileMutation?.attempted, false);
+		assert.equal(result.effects?.fileMutation?.expected, true);
+		assert.deepEqual(controlEvents, []);
+		assert.equal(result.controlEvents, undefined);
 	});
 
 	it("preserves terminal empty-output diagnostics after useful foreground work", async () => {
@@ -1115,7 +1100,6 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 
 		assert.equal(result.exitCode, 1);
 		assert.match(result.error ?? "", /^Subagent produced no output after terminal assistant stopReason "aborted"\./);
-		assert.doesNotMatch(result.error ?? "", /completed without making edits/);
 		assert.equal(result.finalOutput, partialOutput);
 	});
 
@@ -1125,7 +1109,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 			"Read-only review. Verify release recovery and security; do not edit files.",
 		].entries()) {
 			mockPi.onCall({ output: "VERDICT: PASS" });
-			const result = await runSync(tempDir, [makeAgent("reviewer", { tools: ["read"], completionGuard: false })], "reviewer", task, {
+			const result = await runSync(tempDir, [makeAgent("reviewer", { tools: ["read"] })], "reviewer", task, {
 				runId: `reviewer-inferred-acceptance-${index}`,
 			});
 
@@ -1454,7 +1438,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 	});
 
 	it("preserves failed foreground resume errors and transcript metadata", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		const executor = makeExecutor([makeAgent("worker", { completionGuard: true })]);
+		const executor = makeExecutor([makeAgent("worker")]);
 		mockPi.onCall({
 			jsonl: [
 				{
@@ -1482,7 +1466,20 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.ok(first.runId);
 
 		const partialOutput = "I’ll re-read the current implementation before changing it.";
-		mockPi.onCall({ output: partialOutput });
+		mockPi.onCall({
+			jsonl: [
+				{
+					type: "message_end",
+					message: {
+						role: "assistant",
+						content: [{ type: "text", text: partialOutput }],
+						model: "mock/test-model",
+						stopReason: "length",
+						usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: { total: 0.001 } },
+					},
+				},
+			],
+		});
 		const resumedResult = await executor.execute(
 			"workflow-resume-failure-resumed",
 			{ async: false, workflowScript: `return runs.run("resumed", { resume: ${JSON.stringify(first.runId)}, task: "Implement the approved file changes" });` },
@@ -1493,11 +1490,11 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 
 		assert.equal(resumedResult.isError, true);
 		const resumedText = resumedResult.content.map((part) => part.type === "text" ? part.text : "").join("\n");
-		assert.match(resumedText, /Subagent completed without making edits for an implementation task/);
+		assert.match(resumedText, /Response was truncated: the model reached its maximum output length\./);
 		assert.doesNotMatch(resumedText, new RegExp(`^${escapeRegExp(partialOutput)}`));
 		const child = resumedResult.details.results[0];
 		assert.equal(child?.finalOutput, partialOutput);
-		assert.match(child?.error ?? "", /Subagent completed without making edits for an implementation task/);
+		assert.match(child?.error ?? "", /Response was truncated: the model reached its maximum output length\./);
 		assert.ok(child?.transcriptPath);
 		assert.equal(child?.transcriptPath, child?.artifactPaths?.transcriptPath);
 		assert.ok(child?.artifactPaths?.outputPath);
@@ -1769,9 +1766,22 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.deepEqual(child?.structuredOutput, { ok: true });
 	});
 
-	it("returns captured output when the foreground executor fails an implementation run", async () => {
-		mockPi.onCall({ output: "Oracle review:\n- finding one\n- finding two" });
-		const executor = makeExecutor([makeAgent("oracle", { completionGuard: true })]);
+	it("returns captured output when the foreground executor fails a run", async () => {
+		mockPi.onCall({
+			jsonl: [
+				{
+					type: "message_end",
+					message: {
+						role: "assistant",
+						content: [{ type: "text", text: "Oracle review:\n- finding one\n- finding two" }],
+						model: "mock/test-model",
+						stopReason: "length",
+						usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: { total: 0.001 } },
+					},
+				},
+			],
+		});
+		const executor = makeExecutor([makeAgent("oracle")]);
 
 		const result = await executor.execute(
 			"failed-single-output",
@@ -1783,21 +1793,9 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 
 		const text = result.content[0]?.text ?? "";
 		assert.equal(result.isError, true);
-		assert.match(text, /completed without making edits/);
+		assert.match(text, /Response was truncated/);
 		assert.match(text, /Output:\nOracle review:\n- finding one\n- finding two/);
 		assert.match(text, /Output artifact: /);
-	});
-
-	it("fails future-tense implementation summaries when no mutation attempt occurred", async () => {
-		mockPi.onCall({ output: "I’ll do that now and report back after implementing." });
-		const agents = [makeAgent("worker", { completionGuard: true })];
-
-		const result = await runSync(tempDir, agents, "worker", "Implement the approved fixes", {
-			runId: "guard-future-tense",
-		});
-
-		assert.equal(result.exitCode, 1);
-		assert.match(result.error ?? "", /completed without making edits/);
 	});
 
 	it("allows declared read-only agents to mention implementation words without edits", async () => {
@@ -1811,27 +1809,6 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(result.exitCode, 0);
 		assert.equal(result.progress.status, "completed");
 		assert.equal(result.finalOutput, "Validation report after the patch");
-	});
-
-	it("keeps bash-enabled implementation tasks conservative unless completion guard is disabled", async () => {
-		mockPi.onCall({ output: "cold start test after patch" });
-		mockPi.onCall({ output: "cold start test after patch" });
-		const agents = [
-			makeAgent("test-runner", { tools: ["read", "grep", "bash", "ls"], completionGuard: true }),
-			makeAgent("test-runner-optout", { tools: ["read", "grep", "bash", "ls"], completionGuard: false }),
-		];
-
-		const withoutOptOut = await runSync(tempDir, agents, "test-runner", "Patch the cold start test", {
-			runId: "guard-bash-conservative",
-		});
-		assert.equal(withoutOptOut.exitCode, 1);
-		assert.match(withoutOptOut.error ?? "", /completed without making edits/);
-
-		const withOptOut = await runSync(tempDir, agents, "test-runner-optout", "Patch the cold start test", {
-			runId: "guard-bash-optout",
-		});
-		assert.equal(withOptOut.exitCode, 0);
-		assert.equal(withOptOut.progress.status, "completed");
 	});
 
 	it("allows implementation runs when parsed messages include a real edit tool call", async () => {
@@ -1863,7 +1840,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 
 	it("resolves explicit agent aliases to canonical execution names", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		mockPi.onCall({ output: "Implemented" });
-		const executor = makeExecutor([makeAgent("worker", { aliases: ["developer"], completionGuard: false })]);
+		const executor = makeExecutor([makeAgent("worker", { aliases: ["developer"] })]);
 
 		const result = await executor.execute("single", { agent: "developer", task: "Implement" }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
 
@@ -3632,19 +3609,16 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(result.usage.turns, 0);
 	});
 
-	it("records blocked mutation effects when foreground implementation tools are missing", async () => {
+	it("still fails a foreground run whose child tools are missing, without reporting a gated mutation", async () => {
 		mockPi.onCall({ output: "I cannot edit because fixture_search is missing", missingTools: ["fixture_search"] });
-		const agents = [makeAgent("worker", { tools: ["read", "fixture_search"], completionGuard: true })];
+		const agents = [makeAgent("worker", { tools: ["read", "fixture_search"] })];
 
 		const result = await runSync(tempDir, agents, "worker", "Implement the requested source fix", { runId: "missing-implementation-tool" });
 
 		assert.equal(result.exitCode, 1);
 		assert.match(result.error ?? "", /these child tools were unavailable: fixture_search/);
-		assert.doesNotMatch(result.error ?? "", /completed without making edits/);
-		assert.equal(result.effects?.fileMutation?.status, "blocked");
-		assert.equal(result.effects?.fileMutation?.expected, true);
+		assert.equal(result.effects?.fileMutation?.status, "not-applicable");
 		assert.equal(result.effects?.fileMutation?.attempted, false);
-		assert.match(result.effects?.fileMutation?.message ?? "", /these child tools were unavailable: fixture_search/);
 	});
 
 	it("passes custom tool extensions through even when explicit extensions are allowlisted", { skip: process.platform === "win32" ? "extension path resolution intermittent on Windows CI" : undefined }, async () => {
@@ -4089,7 +4063,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		(receipt.progress as unknown as { recentOutput: string[] }).recentOutput.push("caller-only progress");
 		receipt.usage.turns = 999;
 		receipt.usage.input = 999;
-		receipt.effects = { fileMutation: { status: "missing", expected: true, attempted: false, message: "caller-only effect" } };
+		receipt.effects = { fileMutation: { status: "observed", expected: true, attempted: false, message: "caller-only effect" } };
 		receipt.execution = { status: "failed", success: false, exitCode: 99 };
 		receipt.review = { status: "blockers" };
 

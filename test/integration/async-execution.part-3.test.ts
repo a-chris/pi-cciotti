@@ -510,7 +510,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		assert.equal(payload.results[0].success, false);
 	});
 
-	it("background implementation runs fail when no mutation attempt occurred", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+	it("background implementation runs report a no-edit completion without failing it", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({ output: "I’ll do that now and report back after implementing." });
 
 		const id = `async-no-mutation-${Date.now().toString(36)}`;
@@ -520,7 +520,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Implement the approved fixes",
-			agentConfig: makeAgent("worker", { completionGuard: true }),
+			agentConfig: makeAgent("worker"),
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 			artifactConfig: {
 				enabled: false,
@@ -543,23 +543,13 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		}
 
 		const payload = JSON.parse(fs.readFileSync(resultPath, "utf-8"));
-		assert.equal(payload.success, false);
-		assert.equal(payload.exitCode, 1);
-		assert.equal(payload.results[0].success, false);
-		assert.match(String(payload.results[0].error ?? ""), /completed without making edits/);
-		assert.deepEqual(payload.results[0].effects?.settlementDiagnostic?.mutation, {
-			expected: true,
-			attempted: false,
-			observed: false,
-		});
-		assert.equal(payload.results[0].effects?.settlementDiagnostic?.finalTextPresent, true);
-
-		const eventsPath = path.join(ASYNC_DIR, id, "events.jsonl");
-		const eventsText = fs.readFileSync(eventsPath, "utf-8");
-		assert.match(eventsText, /"reason":"completion_guard"/);
-		assert.match(eventsText, /Subagent failed: worker/);
-		assert.doesNotMatch(eventsText, /Status:/);
-		assert.doesNotMatch(eventsText, /Interrupt:/);
+		assert.equal(payload.success, true);
+		assert.equal(payload.exitCode, 0);
+		assert.equal(payload.results[0].success, true);
+		assert.equal(payload.results[0].effects?.fileMutation?.status, "not-applicable");
+		assert.equal(payload.results[0].effects?.fileMutation?.attempted, false);
+		assert.equal(payload.results[0].effects?.fileMutation?.expected, true);
+		assert.equal(payload.results[0].effects?.settlementDiagnostic, undefined);
 	});
 
 	it("background implementation challenges keep explicit no-change reports successful", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
@@ -586,7 +576,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		executeAsyncSingle(id, {
 			agent: "worker",
 			task,
-			agentConfig: makeAgent("worker", { completionGuard: false }),
+			agentConfig: makeAgent("worker"),
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 			artifactConfig: {
 				enabled: false,
@@ -606,11 +596,6 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		assert.equal(payload.exitCode, 0);
 		assert.equal(payload.results[0].success, true);
 		assert.match(String(payload.results[0].output), /Kept the current implementation/);
-		assert.doesNotMatch(String(payload.results[0].error ?? ""), /completed without making edits/);
-
-		const eventsText = fs.readFileSync(path.join(ASYNC_DIR, id, "events.jsonl"), "utf-8");
-		assert.doesNotMatch(eventsText, /Subagent failed: worker/);
-		assert.doesNotMatch(eventsText, /"reason":"completion_guard"/);
 	});
 
 	it("explicit acceptance rejection with missing edits fails the async run closed", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
@@ -620,7 +605,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Implement the approved fixes",
-			agentConfig: makeAgent("worker", { completionGuard: true }),
+			agentConfig: makeAgent("worker"),
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 			artifactConfig: {
 				enabled: false,
@@ -644,10 +629,10 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		assert.equal(payload.results[0]?.execution?.status, "failed");
 		assert.equal(payload.results[0]?.execution?.success, false);
 		assert.equal(payload.results[0]?.acceptance?.status, "rejected");
-		assert.equal(payload.results[0]?.effects?.fileMutation?.status, "missing");
+		assert.equal(payload.results[0]?.effects?.fileMutation?.status, "not-applicable");
 		assert.equal(statusPayload.state, "complete");
 		assert.equal(statusPayload.steps?.[0]?.execution?.status, "failed");
-		assert.equal(statusPayload.steps?.[0]?.effects?.fileMutation?.status, "missing");
+		assert.equal(statusPayload.steps?.[0]?.effects?.fileMutation?.status, "not-applicable");
 	});
 
 	it("background single runs support outputSchema", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
@@ -659,7 +644,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Return structured data",
-			agentConfig: makeAgent("worker", { completionGuard: false }),
+			agentConfig: makeAgent("worker"),
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 			artifactConfig: {
 				enabled: false,
@@ -743,7 +728,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Return structured data",
-			agentConfig: makeAgent("worker", { completionGuard: false }),
+			agentConfig: makeAgent("worker"),
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
 			shareEnabled: false,
@@ -756,41 +741,6 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		assert.equal(payload.success, false);
 		assert.match(payload.results[0]?.error ?? "", /Missing acceptanceReport/);
 		assert.equal(payload.results[0]?.acceptance?.status, "rejected");
-	});
-
-	it("background bash-enabled non-implementation agents can opt out of the completion guard", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
-		mockPi.onCall({ output: "cold start test after patch" });
-
-		const id = `async-completion-guard-optout-${Date.now().toString(36)}`;
-		const sessionRoot = path.join(tempDir, "sessions");
-
-		executeAsyncSingle(id, {
-			agent: "test-runner",
-			task: "Run cold start test after patch",
-			agentConfig: makeAgent("test-runner", { tools: ["read", "grep", "bash", "ls"], completionGuard: false }),
-			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
-			artifactConfig: {
-				enabled: false,
-				includeInput: false,
-				includeOutput: false,
-				includeJsonl: false,
-				includeMetadata: false,
-				cleanupDays: 7,
-			},
-			shareEnabled: false,
-			sessionRoot,
-		});
-
-		const resultPath = await waitForAsyncResultFile(id, 10_000);
-		const payload = JSON.parse(fs.readFileSync(resultPath, "utf-8"));
-		assert.equal(payload.success, true);
-		assert.equal(payload.exitCode, 0);
-		assert.equal(payload.results[0].success, true);
-		assert.equal(payload.results[0].output, "cold start test after patch");
-
-		const eventsPath = path.join(ASYNC_DIR, id, "events.jsonl");
-		const eventsText = fs.readFileSync(eventsPath, "utf-8");
-		assert.doesNotMatch(eventsText, /"reason":"completion_guard"/);
 	});
 
 	it("background runs prefer the parent session provider for ambiguous bare model ids", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
@@ -1007,7 +957,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 
 	it("revival preserves captured response aliases and their absence after config changes", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
 		const route = "databricks-bedrock/ias-claude-opus-5";
-		const agents = [makeAgent("worker", { model: route, completionGuard: false })];
+		const agents = [makeAgent("worker", { model: route })];
 		const cases = [
 			{ original: { [route]: ["original-echo"] }, current: {}, echo: "original-echo", success: true },
 			{ original: { [route]: ["original-echo"] }, current: { [route]: ["new-echo"] }, echo: "new-echo", success: false },
@@ -1156,7 +1106,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 			},
 		};
 
-		const launch = await makeAsyncExecutor([makeAgent("worker", { completionGuard: false })]).execute(
+		const launch = await makeAsyncExecutor([makeAgent("worker")]).execute(
 			"forked-cache-key",
 			{ agent: "worker", task: "Inspect cache affinity", async: true, context: "fork" },
 			new AbortController().signal,
@@ -1181,7 +1131,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		executeAsyncSingle(sourceId, {
 			agent: "worker",
 			task: "Initial work",
-			agentConfig: makeAgent("worker", { model: luna.fullId, completionGuard: false }),
+			agentConfig: makeAgent("worker", { model: luna.fullId }),
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-123" },
 			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
 			shareEnabled: false,
@@ -1415,7 +1365,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		executeAsyncSingle(sourceId, {
 			agent: "worker",
 			task: "Initial work",
-			agentConfig: makeAgent("worker", { completionGuard: false }),
+			agentConfig: makeAgent("worker"),
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-123" },
 			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
 			shareEnabled: false,
@@ -1433,7 +1383,7 @@ if (process.argv.some((arg) => arg.endsWith("subagent-runner.ts"))) process.exit
 		let failed: AsyncExecutionResult;
 		try {
 			process.env.NODE_OPTIONS = [previousNodeOptions, `--import=${pathToFileURL(preloadFile).href}`].filter(Boolean).join(" ");
-			failed = await makeAsyncExecutor([makeAgent("worker", { completionGuard: false })]).execute(
+			failed = await makeAsyncExecutor([makeAgent("worker")]).execute(
 				"resume-exit-before-ready",
 				{ action: "resume", id: sourceId, message: "Continue" },
 				new AbortController().signal,
@@ -1502,7 +1452,7 @@ syncBuiltinESMExports();
 			result = await Promise.resolve(executeAsyncSingle(id, {
 				agent: "worker",
 				task: "Must never start",
-				agentConfig: makeAgent("worker", { completionGuard: false }),
+				agentConfig: makeAgent("worker"),
 				ctx: { pi: { events: { emit(type: string, proof: unknown) {
 					eventsSeen.push(type);
 					if (type === "subagent:process-terminal" && (proof as { runId?: unknown }).runId === id) {

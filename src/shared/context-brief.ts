@@ -289,6 +289,16 @@ async function generateReplayBrief(input: ContextBriefInput, replay: BriefReplay
 		// SAFETY: the captured level is a pi thinking-level string; pi-ai maps it to the provider's effort/budget.
 		...(replay.thinkingLevel ? { reasoning: replay.thinkingLevel as ThinkingLevel } : {}),
 		sessionId,
+		// The replay is a detached request that shares the parent's session id only to
+		// reproduce the provider's content-cache key. Without this, pi-ai's Anthropic
+		// message-thread continuation runs against the parent's per-session thread state:
+		// the replay would send `thread:{type:"create"}` and its reply would overwrite the
+		// parent's thread state (`recordThreadReply`), breaking the parent's next
+		// continuation. pi-ai's own cache warming sets the same flag.
+		// SAFETY: the pinned dev pi-ai (1.1.0) SimpleStreamOptions lacks this field; the
+		// installed runtime (>=1.8) reads it. Spread from a typed literal so excess-property
+		// checking against the pinned types does not reject it.
+		...({ disableContinuation: true } as { disableContinuation: boolean }),
 	});
 	if (process.env.PI_CCIOTTI_BRIEF_DEBUG?.trim()) {
 		console.warn(`[pi-cciotti] context brief agent=${input.agentName} path=replay cacheRead=${response.usage?.cacheRead ?? "n/a"} cacheWrite=${response.usage?.cacheWrite ?? "n/a"} input=${response.usage?.input ?? "n/a"}`);

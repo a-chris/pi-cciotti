@@ -89,7 +89,7 @@ import { recordUnhealthyModel } from "../shared/model-health.ts";
 import { formatModelAttemptNote, formatSubagentModelVerificationError, isContextOverflow, isRetryableModelFailureAttempt } from "../shared/model-resolution.ts";
 import { markProcessTerminalCandidateLeaseRelease, processTerminalPath, writeProcessTerminalCandidate, type ProcessTerminalCandidate } from "./process-terminal.ts";
 import { createSteeringStatus, recordSteeringRequest, steeringStatus, terminalSteeringNoticeState, unconsumedSteerReason, updateSteeringTarget } from "./steering.ts";
-import { PROMPT_REDACTED, detectSubagentError, extractTextFromContent, extractToolArgsPreview, formatEmptyTerminalAssistantResponseError, getAgentDir, getFinalOutput, hasEmptyTerminalAssistantResponse, readStatus } from "../../shared/utils.ts";
+import { PROMPT_REDACTED, andCostFromProvider, andTotalCostFromProvider, detectSubagentError, extractTextFromContent, extractToolArgsPreview, formatEmptyTerminalAssistantResponseError, getAgentDir, getFinalOutput, hasEmptyTerminalAssistantResponse, readStatus } from "../../shared/utils.ts";
 import { truncatedReplyError } from "../../shared/truncated-reply.ts";
 import { hasTranscriptMutationEvidence, planCompletionEvidence, projectSettlementDiagnostic } from "../shared/completion-evidence.ts";
 import { planAbortRecovery } from "../shared/abort-recovery.ts";
@@ -379,7 +379,7 @@ function costSummaryFromUsage(usage: Usage | undefined): CostSummary | undefined
 	const outputTokens = usage?.output ?? 0;
 	const costUsd = usage?.cost ?? 0;
 	return inputTokens > 0 || outputTokens > 0 || costUsd > 0
-		? { inputTokens, outputTokens, costUsd }
+		? { inputTokens, outputTokens, costUsd, ...(usage?.costFromProvider === true ? { costFromProvider: true } : {}) }
 		: undefined;
 }
 
@@ -1099,6 +1099,8 @@ export async function runSingleStepInner(
 		aggregateUsage.cacheWrite += run.usage.cacheWrite;
 		aggregateUsage.cost += run.usage.cost;
 		aggregateUsage.turns += run.usage.turns;
+		const costFromProvider = andCostFromProvider(aggregateUsage.costFromProvider, run.usage.costFromProvider);
+		if (costFromProvider !== undefined) aggregateUsage.costFromProvider = costFromProvider;
 		// A parked run still owes completion evidence when it actually finishes.
 		// Stopped/timedOut runs already have terminal failures; checking completion evidence there is meaningless.
 		const completionDiagnosticsEligible = !run.interrupted && !run.stopped && !run.timedOut;
@@ -3372,8 +3374,11 @@ export async function runSubagent(
 		inputTokens: sum.inputTokens + (result.totalCost?.inputTokens ?? 0),
 		outputTokens: sum.outputTokens + (result.totalCost?.outputTokens ?? 0),
 		costUsd: sum.costUsd + (result.totalCost?.costUsd ?? 0),
+		costFromProvider: andTotalCostFromProvider(sum.costFromProvider, result.totalCost),
 	}), { inputTokens: 0, outputTokens: 0, costUsd: 0 });
-	const finalTotalCost = totalCost.inputTokens > 0 || totalCost.outputTokens > 0 || totalCost.costUsd > 0 ? totalCost : undefined;
+	const finalTotalCost = totalCost.inputTokens > 0 || totalCost.outputTokens > 0 || totalCost.costUsd > 0
+		? { inputTokens: totalCost.inputTokens, outputTokens: totalCost.outputTokens, costUsd: totalCost.costUsd, ...(totalCost.costFromProvider === true ? { costFromProvider: true } : {}) }
+		: undefined;
 	const finalFlatAgents = statusPayload.steps.map((step) => step.agent);
 	const agentName = finalFlatAgents.length === 1
 		? finalFlatAgents[0]!

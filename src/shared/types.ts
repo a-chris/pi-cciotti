@@ -245,6 +245,10 @@ export interface Usage {
 	cacheWrite: number;
 	cost: number;
 	turns: number;
+	/** True while every observed usage-bearing turn reported a provider-billed cost
+	 *  (`Usage.cost.totalFromProvider` in Pi); false once any turn was a catalog
+	 *  estimate; absent when no usage-bearing turn was observed. */
+	costFromProvider?: boolean;
 }
 
 export interface ToolBudgetConfig {
@@ -796,6 +800,9 @@ export type CostSummary = {
 	inputTokens: number;
 	outputTokens: number;
 	costUsd: number;
+	/** True when every contributing turn and nested child reported the provider's
+	 *  own billed cost; absent when any part of the total is a catalog estimate. */
+	costFromProvider?: boolean;
 };
 
 export type PublicNestedRunSummary = Pick<

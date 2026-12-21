@@ -77,19 +77,21 @@ function finiteNumber(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-function normalizeUsage(value: unknown): { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number } | undefined {
+function normalizeUsage(value: unknown): { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; costFromProvider?: boolean } | undefined {
 	if (!value || typeof value !== "object") return undefined;
 	const raw = value as Record<string, unknown>;
 	const rawCost = raw.cost;
 	const cost = rawCost && typeof rawCost === "object"
 		? finiteNumber((rawCost as { total?: unknown }).total) ?? 0
 		: finiteNumber(rawCost) ?? 0;
+	const costFromProvider = rawCost && typeof rawCost === "object" && (rawCost as { totalFromProvider?: unknown }).totalFromProvider === true;
 	return {
 		input: finiteNumber(raw.input) ?? finiteNumber(raw.inputTokens) ?? 0,
 		output: finiteNumber(raw.output) ?? finiteNumber(raw.outputTokens) ?? 0,
 		cacheRead: finiteNumber(raw.cacheRead) ?? 0,
 		cacheWrite: finiteNumber(raw.cacheWrite) ?? 0,
 		cost,
+		...(costFromProvider ? { costFromProvider: true } : {}),
 	};
 }
 

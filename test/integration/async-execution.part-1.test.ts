@@ -266,7 +266,8 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		});
 
 		const payload = await readAsyncPayload(id);
-		const expectedUsage = { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.001, turns: 1 };
+		// The mock turn reports no provider billing, so the persisted usage records the estimate.
+		const expectedUsage = { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.001, turns: 1, costFromProvider: false };
 		assert.deepEqual(payload.results[0]?.usage, expectedUsage);
 		const metadataPath = payload.results[0]?.artifactPaths?.metadataPath;
 		assert.ok(metadataPath);

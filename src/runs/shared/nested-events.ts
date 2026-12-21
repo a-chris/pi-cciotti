@@ -213,7 +213,7 @@ function sanitizeCost(value: unknown): NestedRunSummary["totalCost"] | undefined
 	const outputTokens = clampNumber(raw.outputTokens);
 	const costUsd = clampNumber(raw.costUsd);
 	return inputTokens !== undefined && outputTokens !== undefined && costUsd !== undefined
-		? { inputTokens, outputTokens, costUsd }
+		? { inputTokens, outputTokens, costUsd, ...(raw.costFromProvider === true ? { costFromProvider: true } : {}) }
 		: undefined;
 }
 

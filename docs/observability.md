@@ -238,6 +238,8 @@ The status/result fields are: `lifecycleArtifactVersion`, `runId`/`id`, `session
 
 `launchResolvedExtensions` is parent-resolved launch intent only: it reports opaque extension identifiers and whether ambient extensions were disabled, without exposing raw extension paths or claiming the child runtime acknowledged that those extensions loaded.
 
+`totalCost` carries an optional `costFromProvider` boolean: `true` only when every turn that contributed to the total reported the provider's own billed cost (Pi's `Usage.cost.totalFromProvider`), and absent when any contributing turn was a catalog estimate, so absent means estimate or no cost data at all. The rule is all-or-nothing: one estimated turn turns the whole total into an estimate, and a nested child's `totalCost` folds into its parent's total by the same AND rule. `costUsd` and every rendered `$` amount are unchanged by this field.
+
 ### Runtime extension acknowledgement
 
 Cooperating child extensions can acknowledge child-runtime registration by emitting `subagent:acknowledge-extension` on the child session's `pi.events` bus with payload `{ id: string }`. The process that hosts the child session (the parent for foreground children, the runner for background children) captures the acknowledgement in memory.

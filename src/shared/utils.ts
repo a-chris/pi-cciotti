@@ -5,7 +5,7 @@ import type { Message, Usage as PiUsage } from "@earendil-works/pi-ai";
 import { closedAcceptanceReportFences } from "./acceptance-report-fences.ts";
 import { previewDisplayText, sanitizeDisplayText, truncateDisplayText } from "./display-text.ts";
 import { formatToolCall } from "./formatters.ts";
-import type { AgentProgress, AsyncStatus, Details, DisplayItem, ErrorInfo, NestedRunSummary, SingleResult, ToolCallSummary, Usage } from "./types.ts";
+import type { AgentProgress, AsyncStatus, CostSummary, Details, DisplayItem, ErrorInfo, NestedRunSummary, SingleResult, ToolCallSummary, Usage } from "./types.ts";
 
 const DEFAULT_CONFIG_DIR_NAME = ".pi";
 const PI_CODING_AGENT_PACKAGE_NAME = "@earendil-works/pi-coding-agent";
@@ -327,6 +327,8 @@ export function sumResultsUsage(results: SingleResult[]): Usage {
 		usage.cacheWrite += result.usage.cacheWrite;
 		usage.cost += result.usage.cost;
 		usage.turns += result.usage.turns;
+		const costFromProvider = andCostFromProvider(usage.costFromProvider, result.usage.costFromProvider);
+		if (costFromProvider !== undefined) usage.costFromProvider = costFromProvider;
 	}
 	return usage;
 }
@@ -342,12 +344,38 @@ export function toAgentToolUsage(usage: Usage): PiUsage {
 	};
 }
 
+/** AND the provider-billed bit across internal `Usage` aggregates. false is sticky;
+ *  true only when every contributing source is true; undefined (no usage observed)
+ *  is neutral. */
+export function andCostFromProvider(current: boolean | undefined, next: boolean | undefined): boolean | undefined {
+	if (current === false || next === false) return false;
+	return current === true || next === true ? true : undefined;
+}
+
+/** Normalize a `Usage` adopted from persisted data. A non-empty record without
+ *  `costFromProvider` predates the flag (or is a projection), so it is an estimate,
+ *  never an unobserved turn; an all-zero record stays neutral. */
+export function normalizeAdoptedUsage(usage: Usage | undefined): Usage | undefined {
+	if (!usage || usage.costFromProvider === true || usage.costFromProvider === false) return usage;
+	if (usage.input === 0 && usage.output === 0 && usage.cacheRead === 0 && usage.cacheWrite === 0 && usage.cost === 0 && usage.turns === 0) return usage;
+	return { ...usage, costFromProvider: false };
+}
+
+/** AND a projected `CostSummary` into the run total. A summary that exists but omits
+ *  `costFromProvider` is an estimate (projection emits only `true`); a missing summary
+ *  contributes nothing. */
+export function andTotalCostFromProvider(current: boolean | undefined, summary: Pick<CostSummary, "costFromProvider"> | undefined): boolean | undefined {
+	if (!summary) return current;
+	return current !== false && summary.costFromProvider === true;
+}
+
 function addNestedCost(total: NonNullable<Details["totalCost"]>, children: NestedRunSummary[] | undefined): void {
 	for (const child of children ?? []) {
 		if (child.totalCost) {
 			total.inputTokens += child.totalCost.inputTokens;
 			total.outputTokens += child.totalCost.outputTokens;
 			total.costUsd += child.totalCost.costUsd;
+			total.costFromProvider = andTotalCostFromProvider(total.costFromProvider, child.totalCost);
 			continue;
 		}
 		addNestedCost(total, child.children);
@@ -357,14 +385,20 @@ function addNestedCost(total: NonNullable<Details["totalCost"]>, children: Neste
 
 /** Sum input tokens, output tokens, and cost across a set of SingleResults. */
 export function sumResultsCost(results: SingleResult[]): NonNullable<Details["totalCost"]> {
-	const total = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+	const total: NonNullable<Details["totalCost"]> = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
 	for (const result of results) {
 		total.inputTokens += result.usage.input;
 		total.outputTokens += result.usage.output;
 		total.costUsd += result.usage.cost;
+		total.costFromProvider = andCostFromProvider(total.costFromProvider, result.usage.costFromProvider);
 		addNestedCost(total, result.children);
 	}
-	return total;
+	return {
+		inputTokens: total.inputTokens,
+		outputTokens: total.outputTokens,
+		costUsd: total.costUsd,
+		...(total.costFromProvider === true ? { costFromProvider: true } : {}),
+	};
 }
 
 export function compactForegroundResult(result: SingleResult): SingleResult {

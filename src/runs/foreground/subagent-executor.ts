@@ -2339,6 +2339,9 @@ function importedAsyncRootUsage(completed: Awaited<ReturnType<typeof waitForImpo
 		cacheWrite: 0,
 		cost: totalCost?.costUsd ?? 0,
 		turns: 0,
+		// A projected summary emits `costFromProvider` only when billed, so a summary
+		// without it is an estimate once any usage was observed.
+		...(totalCost ? { costFromProvider: totalCost.costFromProvider === true } : {}),
 	};
 }
 

@@ -66,7 +66,7 @@ describe("async root attachment", () => {
 			output: "root output",
 			exitCode: 0,
 			sessionFile,
-			usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.001, turns: 1 },
+			usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.001, turns: 1, costFromProvider: false },
 		});
 	});
 

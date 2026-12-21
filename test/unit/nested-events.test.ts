@@ -356,6 +356,29 @@ describe("nested event parsing and projection", () => {
 		assert.equal(registry.children.find((item) => item.id === "nested-invalid-tokens")?.totalTokens, undefined);
 	});
 
+	it("keeps the provider-billed cost bit on nested summaries and omits it for estimates", () => {
+		const route = trackRoute();
+		writeNestedEvent(route, {
+			type: "subagent.nested.updated",
+			ts: 100,
+			parentRunId: "root-run",
+			parentStepIndex: 1,
+			child: { ...child("nested-billed-cost", "running", 100), totalCost: { inputTokens: 10, outputTokens: 15, costUsd: 0.02, costFromProvider: true } },
+		});
+		writeNestedEvent(route, {
+			type: "subagent.nested.updated",
+			ts: 100,
+			parentRunId: "root-run",
+			parentStepIndex: 1,
+			child: { ...child("nested-estimated-cost", "running", 100), totalCost: { inputTokens: 10, outputTokens: 15, costUsd: 0.02 } },
+		});
+
+		const registry = projectNestedEvents(route);
+
+		assert.deepEqual(registry.children.find((item) => item.id === "nested-billed-cost")?.totalCost, { inputTokens: 10, outputTokens: 15, costUsd: 0.02, costFromProvider: true });
+		assert.deepEqual(registry.children.find((item) => item.id === "nested-estimated-cost")?.totalCost, { inputTokens: 10, outputTokens: 15, costUsd: 0.02 });
+	});
+
 	it("parses only complete jsonl records", () => {
 		const route = trackRoute();
 		const records = parseNestedEventRecords(`${JSON.stringify({

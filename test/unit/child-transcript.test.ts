@@ -13,6 +13,20 @@ function readRecords(file: string): Record<string, unknown>[] {
 	return fs.readFileSync(file, "utf-8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
+/** Pi's pinned message usage type (pi-ai 1.1.0) lacks `Usage.cost.totalFromProvider`, while the
+ *  installed runtime reports it, and this minimal message is not a full Pi assistant message,
+ *  so the fixture writes the event outside the pinned type. */
+function writeProviderBilledTurn(writer: ReturnType<typeof createChildTranscriptWriter>, totalFromProvider: boolean): void {
+	writer.writeChildEvent({
+		type: "message_end",
+		message: {
+			role: "assistant",
+			content: [{ type: "text", text: "all done" }],
+			usage: { input: 10, output: 5, cost: { total: 0.01, totalFromProvider } },
+		},
+	} as never);
+}
+
 describe("createChildTranscriptWriter", () => {
 	it("writes a versioned initial user message record with run metadata", () => {
 		const dir = tmpDir();
@@ -110,6 +124,45 @@ describe("createChildTranscriptWriter", () => {
 			isError: false,
 			content: [{ type: "text", text: "ok" }],
 		});
+	});
+
+	it("keeps the provider-billed cost bit on the compacted usage record", () => {
+		const dir = tmpDir();
+		const transcriptPath = path.join(dir, "transcript.jsonl");
+		const writer = createChildTranscriptWriter({
+			transcriptPath,
+			source: "async",
+			runId: "run-4",
+			agent: "worker",
+			cwd: "/repo",
+		});
+		writeProviderBilledTurn(writer, true);
+
+		assert.deepEqual(readRecords(transcriptPath)[0]!.usage, {
+			input: 10,
+			output: 5,
+			cacheRead: 0,
+			cacheWrite: 0,
+			cost: 0.01,
+			costFromProvider: true,
+		});
+	});
+
+	it("leaves costFromProvider off the usage record when the provider did not bill it", () => {
+		const dir = tmpDir();
+		const transcriptPath = path.join(dir, "transcript.jsonl");
+		const writer = createChildTranscriptWriter({
+			transcriptPath,
+			source: "async",
+			runId: "run-5",
+			agent: "worker",
+			cwd: "/repo",
+		});
+		writeProviderBilledTurn(writer, false);
+
+		const usage = readRecords(transcriptPath)[0]!.usage as Record<string, unknown>;
+		assert.equal(Object.prototype.hasOwnProperty.call(usage, "costFromProvider"), false);
+		assert.deepEqual(usage, { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.01 });
 	});
 
 	it("writes tool_start and tool_end records and ignores unhandled event types", () => {

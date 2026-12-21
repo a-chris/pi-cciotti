@@ -214,7 +214,7 @@ async function selectFromList(ctx: ExtensionContext, title: string, subtitle: st
 	if (typeof ctx.ui.custom === "function") {
 		const result = await ctx.ui.custom<SelectorResult>(
 			(tui, theme, kb, done) => new SelectorComponent(tui, theme, kb, { title, subtitle, items, done }),
-			{ overlay: false },
+			{ overlay: false, blocked: { kind: "question", message: title.split("\n")[0]! } },
 		);
 		return result?.confirmed ? result.value : undefined;
 	}

@@ -975,6 +975,7 @@ export function registerSlashCommands(
 
 			const result = await ctx.ui.custom<StopSelectorResult>(
 				(tui, theme, _kb, done) => new SubagentsStopSelector(tui, theme, targets, done),
+				// Deliberately no "blocked": short-lived overlay; the working status stays truthful while the stop list is up.
 				{ overlay: true, overlayOptions: { anchor: "center", width: 88, maxHeight: "80%" } },
 			);
 			if (!result?.confirmed || !result.target) return;

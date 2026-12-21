@@ -9,7 +9,7 @@
  */
 import type { AgentMessage, AgentToolResult, AgentToolUpdateCallback, ThinkingLevel, ToolExecutionMode } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessageEvent, AssistantMessageEventStream, Context, ImageContent, JsonValue, Model, OAuthCredentials, OAuthLoginCallbacks, Provider, ProviderHeaders, RefreshModelsContext, SimpleStreamOptions, TextContent, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
-import type { AutocompleteItem, AutocompleteProvider, Component, EditorComponent, EditorTheme, KeyId, OverlayHandle, OverlayOptions, TUI } from "@earendil-works/pi-tui";
+import type { AutocompleteItem, AutocompleteProvider, Component, EditorComponent, EditorTheme, KeyId, OverlayHandle, OverlayOptions, ProgramStatus, TUI } from "@earendil-works/pi-tui";
 import type { Static, TSchema } from "typebox";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import type { BashResult } from "../bash-executor.ts";
@@ -125,6 +125,11 @@ export interface ExtensionUIContext {
         overlayOptions?: OverlayOptions | (() => OverlayOptions);
         /** Called with the overlay handle after the overlay is shown. Use to control visibility. */
         onHandle?: (handle: OverlayHandle) => void;
+        /** Report the program as blocked on user input (OSC 7501) while the custom component has focus. */
+        blocked?: {
+            kind: NonNullable<ProgramStatus["kind"]>;
+            message: string;
+        };
     }): Promise<T>;
     /** Paste text into the editor, triggering paste handling (collapse for large content). */
     pasteToEditor(text: string): void;

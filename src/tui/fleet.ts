@@ -1437,6 +1437,7 @@ export async function openSubagentFleet(ctx: ExtensionContext, state: SubagentSt
 	try {
 		await ctx.ui.custom<undefined>(
 			(tui, theme, _keybindings, done) => new SubagentFleetComponent(tui, theme, state, done, { ...options, actions, copyText }),
+			// Deliberately no "blocked": the fleet view stays open while children run, so reporting blocked-on-input would misreport the session state.
 			{
 				overlay: true,
 				overlayOptions: { anchor: "center", width: "95%", minWidth: 60, maxHeight: "85%", margin: 1 },

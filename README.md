@@ -95,9 +95,10 @@ The extension ships with agents you can use immediately:
 | `worker` | Implementation work. Edits files, validates, escalates unapproved decisions instead of guessing. |
 | `reviewer` | Read-only review against the task/plan: tests, edge cases, and simplicity. It reports fixes instead of applying them. |
 | `oracle` | A second opinion before acting. Challenges assumptions without editing. |
+| `copywriter` | Clear, factual prose for docs, READMEs, changelogs, wiki pages, notes, and PR descriptions. Read-only: it returns the text and the caller applies it. |
 | `delegate` | A lightweight general delegate that inherits the parent model. |
 
-Rule of thumb: `scout` before you understand the code, `planner` to settle the plan before implementing, `researcher` before you trust external facts, `evidence-auditor` before you rely on important research, `worker` to implement, `reviewer` to check, and `oracle` when the decision itself feels risky.
+Rule of thumb: `scout` before you understand the code, `planner` to settle the plan before implementing, `researcher` before you trust external facts, `evidence-auditor` before you rely on important research, `copywriter` before you write prose about the work, `worker` to implement, `reviewer` to check, and `oracle` when the decision itself feels risky.
 
 ## Common workflows
 

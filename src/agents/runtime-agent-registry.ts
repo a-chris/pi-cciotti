@@ -201,7 +201,10 @@ function validateDefinition(value: unknown): RuntimeAgentDefinition {
 		"extensions", "subagentOnlyExtensions", "output", "outputMode", "defaultReads", "defaultProgress", "interactive",
 		"toolBudget", "permissions",
 	]);
-	const unknown = Object.keys(definition).filter((key) => !supported.has(key));
+	// completionGuard and mutationTools are removed config keys (see the completion-guard removal in CHANGELOG.md);
+	// like agent files and overrides, a runtime definition still carrying them is accepted and ignored.
+	const removedIgnoredFields = new Set(["completionGuard", "mutationTools"]);
+	const unknown = Object.keys(definition).filter((key) => !supported.has(key) && !removedIgnoredFields.has(key));
 	if (unknown.length > 0) throw new Error(`Runtime agent definition has unknown fields: ${unknown.join(", ")}.`);
 	const systemPromptMode = definition.systemPromptMode;
 	if (systemPromptMode !== undefined && systemPromptMode !== "append" && systemPromptMode !== "replace") throw new Error("Runtime agent definition systemPromptMode must be 'append' or 'replace'.");

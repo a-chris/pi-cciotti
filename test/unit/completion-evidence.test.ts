@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { Message } from "@earendil-works/pi-ai";
 import {
+	hasTranscriptMutationEvidence,
 	planCompletionEvidence,
 	projectSettlementDiagnostic,
 } from "../../src/runs/shared/completion-evidence.ts";
@@ -57,6 +59,20 @@ describe("planCompletionEvidence", () => {
 		});
 	});
 
+	it("carries the tool-availability message on the effect without changing its status", () => {
+		const plan = planCompletionEvidence({
+			mutationCapable: true,
+			mutationAttemptObserved: false,
+			message: "tool unavailable",
+		});
+		assert.deepEqual(plan.fileMutation, {
+			status: "not-applicable",
+			expected: true,
+			attempted: false,
+			message: "tool unavailable",
+		});
+	});
+
 	it("reports expected from mutation-capability without carrying evidence when none was collected", () => {
 		const readOnly = planCompletionEvidence({
 			mutationCapable: false,
@@ -78,6 +94,26 @@ describe("planCompletionEvidence", () => {
 			expected: true,
 			attempted: true,
 		});
+	});
+});
+
+describe("hasTranscriptMutationEvidence", () => {
+	function assistant(content: unknown[]): Message {
+		return { role: "assistant", content } as unknown as Message;
+	}
+
+	it("detects a pi-checkpoint commit pair as a mutation", () => {
+		const changed = { role: "custom", customType: "pi-checkpoint", data: { beforeCommit: "a1", afterCommit: "b2" } } as unknown as Message;
+		const unchanged = { role: "custom", customType: "pi-checkpoint", data: { beforeCommit: "a1", afterCommit: "a1" } } as unknown as Message;
+		assert.equal(hasTranscriptMutationEvidence([changed]), true);
+		assert.equal(hasTranscriptMutationEvidence([unchanged]), false);
+	});
+
+	it("detects Cursor thinking-trace edits and mutating tool calls, but not read-only calls", () => {
+		assert.equal(hasTranscriptMutationEvidence([assistant([{ type: "thinking", thinking: "Cursor edit: src/a.ts" }])]), true);
+		assert.equal(hasTranscriptMutationEvidence([assistant([{ type: "toolCall", name: "edit", arguments: { path: "a.ts" } }])]), true);
+		assert.equal(hasTranscriptMutationEvidence([assistant([{ type: "toolCall", name: "read", arguments: { path: "a.ts" } }])]), false);
+		assert.equal(hasTranscriptMutationEvidence([assistant([{ type: "text", text: "Implemented." }])]), false);
 	});
 });
 

@@ -52,7 +52,7 @@ import {
 } from "../../shared/utils.ts";
 import { resolveSkillsWithFallback } from "../../agents/skills.ts";
 import { effectiveToolTimeoutMs, formatToolTimeoutMessage, resolveToolTimeoutMs, toolTimeoutCallKey, toolTimeoutFromEnv } from "../shared/tool-timeout.ts";
-import { planCompletionEvidence } from "../shared/completion-evidence.ts";
+import { hasTranscriptMutationEvidence, planCompletionEvidence } from "../shared/completion-evidence.ts";
 import { truncatedReplyError } from "../../shared/truncated-reply.ts";
 import { preflightLaunchCwd } from "../shared/launch-cwd.ts";
 import { createJsonlWriter } from "../../shared/jsonl-writer.ts";
@@ -1389,11 +1389,12 @@ async function runSingleAttempt(
 			? `${timeoutMessage}\n\n${result.timeoutRecovery.message}\n\nPartial output before timeout:\n${fullOutput}`
 			: `${timeoutMessage}\n\n${result.timeoutRecovery.message}`;
 	}
-	const mutationAttemptObserved = observedMutationAttempt || mutationEvidence.attemptedMutation;
+	const mutationAttemptObserved = observedMutationAttempt || mutationEvidence.attemptedMutation || hasTranscriptMutationEvidence(result.messages ?? []);
 	const completionEvidence = planCompletionEvidence({
 		mutationCapable: hasMutationToolCapability(contractTools, toolPlan.effectiveMcpTools),
 		mutationAttemptObserved,
 		mutationEvidence,
+		message: toolAvailabilityError,
 	});
 	result.effects = {
 		...result.effects,

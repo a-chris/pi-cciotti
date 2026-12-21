@@ -65,6 +65,19 @@ describe("subagent guide", () => {
 		assert.match(readSubagentGuide("agents/advisory-runner-data-boundary"), /External CLI agents use their own runner contract[\s\S]*native Pi child options/);
 	});
 
+	it("documents MCP selector resolution in packaged guide topics", () => {
+		// The MCP section is the only place the guide states how `mcp:` selectors resolve, so a
+		// trim that drops a load-bearing fact has to fail here rather than ship quietly.
+		const mcp = readSubagentGuide("agents/mcp-tools");
+		assert.match(mcp, /pi-mcp-adapter[\s\S]*hard cutover/);
+		assert.match(mcp, /`mcp__<server>__<tool>`[\s\S]*`mcp__<server>__\*`[\s\S]*64 characters[\s\S]*sha256\(server/);
+		assert.match(mcp, /`builtin:mcp`[\s\S]*`builtin:codemode`[\s\S]*`builtin:tool-search`[\s\S]*connects every enabled server/);
+		assert.match(mcp, /reachable only through `codemode` or `tool_search`[\s\S]*loaded and allowlisted[\s\S]*demotes a configured `direct` tool/);
+		assert.match(mcp, /`~\/\.pi\/agent\/mcp\.json`[\s\S]*`<cwd>\/\.pi\/mcp\.json`[\s\S]*`pi mcp add`[\s\S]*Session-only trust decisions do not extend to child sessions/);
+		assert.match(mcp, /matched only when the child starts[\s\S]*namespace is pending[\s\S]*`mcp:server` is the robust form/);
+		assert.match(mcp, /`list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`[\s\S]*excludes `mcp__\*`/);
+	});
+
 	it("documents execution-mode boundary guidance in packaged guide topics", () => {
 		const workflows = readSubagentGuide("workflows/execution-mode-boundaries-after-failures");
 		const toolReference = readSubagentGuide("tool-reference/execution-mode-boundaries-after-failures");

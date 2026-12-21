@@ -7,7 +7,6 @@ import { registerSubagentCapabilityCeiling, resolveSubagentCapabilityCeiling } f
 import { registerRequiredChildExtensions } from "../../src/api/required-child-extensions.ts";
 import { resolveSubagentLaunchContract, SUBAGENT_LAUNCH_CONTRACT_VERSION } from "../../src/api/preflight.ts";
 import { clearSkillCache } from "../../src/agents/skills.ts";
-import { computeMcpServerHash } from "../../src/runs/shared/mcp-direct-tool-allowlist.ts";
 import { TEMP_ARTIFACTS_DIR } from "../../src/shared/types.ts";
 
 let tempDir = "";
@@ -34,19 +33,7 @@ function writeJson(filePath: string, value: unknown): void {
 function writeMcpFixture(): void {
 	const agentDir = process.env.PI_CODING_AGENT_DIR;
 	assert.equal(typeof agentDir, "string");
-	const definition = { command: "github-mcp" };
-	writeJson(path.join(agentDir, "mcp.json"), { mcpServers: { github: definition } });
-	writeJson(path.join(agentDir, "mcp-cache.json"), {
-		version: 1,
-		servers: {
-			github: {
-				configHash: computeMcpServerHash(definition),
-				cachedAt: Date.now(),
-				tools: [{ name: "search_repositories" }, { name: "create_issue" }],
-				resources: [],
-			},
-		},
-	});
+	writeJson(path.join(agentDir, "mcp.json"), { mcpServers: { github: { command: "github-mcp" } } });
 }
 
 describe("public launch contract preflight", () => {
@@ -680,13 +667,39 @@ Project prompt.
 		assert.deepEqual(result.contract.tools.declaredBuiltin, ["read", "bash"]);
 		assert.equal(result.contract.tools.explicitAllowlist, true);
 		assert.deepEqual(result.contract.tools.internalTools, ["structured_output"]);
-		assert.deepEqual(result.contract.tools.effectiveMcpTools, ["github_search_repositories"]);
-		assert.deepEqual(result.contract.tools.requiredChildTools, ["read", "bash", "github_search_repositories", "structured_output"]);
+		assert.deepEqual(result.contract.tools.mcp, [{ selector: "github/search_repositories", entry: "mcp__github__search_repositories", discoveryTools: ["codemode"] }]);
+		assert.deepEqual(result.contract.tools.effectiveMcpTools, ["mcp__github__search_repositories"]);
+		// Default codemode exposure: the child allowlist also carries the discovery tool.
+		assert.deepEqual(result.contract.tools.effectiveAllowlist, ["read", "bash", "mcp__github__search_repositories", "structured_output", "codemode"]);
+		assert.deepEqual(result.contract.tools.requiredChildTools, ["read", "bash", "mcp__github__search_repositories", "structured_output"]);
+		assert.equal(result.contract.tools.excludeTools, undefined);
 		assert.deepEqual(result.contract.tools.toolExtensionPaths, ["/tmp/tool-ext.ts"]);
 		assert.equal(result.contract.tools.disableAmbientExtensions, true);
 		assert.ok(result.contract.tools.runtimeExtensions.some((extensionPath) => extensionPath.endsWith("subagent-prompt-runtime.ts")));
 		assert.ok(result.contract.tools.extensionArgs.includes("/tmp/config-ext.ts"));
 		assert.ok(result.contract.tools.extensionArgs.includes("/tmp/subagent-only.ts"));
+	});
+
+	it("fails closed when an agent selects an MCP server Pi's builtin mcp extension does not provide", async () => {
+		const cwd = path.join(tempDir, "unknown-mcp-repo");
+		fs.mkdirSync(cwd, { recursive: true });
+		writeMcpFixture();
+		writeAgent(path.join(cwd, ".pi", "agents", "mcp-worker.md"), `---
+name: mcp-worker
+description: Unknown MCP server
+tools:
+  - read
+  - mcp:invented/search
+---
+Project prompt.
+`);
+
+		const result = await resolveSubagentLaunchContract({ agent: "mcp-worker", cwd, task: "Inspect" });
+		assert.equal(result.ok, false);
+		if (result.ok) return;
+		assert.equal(result.code, "denied_required_tool");
+		assert.match(result.message, /Agent 'mcp-worker' selects MCP tools that Pi's builtin mcp extension cannot provide: invented\/search: server 'invented' is not defined/);
+		assert.match(result.message, /pi mcp add/);
 	});
 
 	it("inherits agent structured output and honors false for native and external runners", async () => {
@@ -725,7 +738,14 @@ Project prompt.
 		const result = await resolveSubagentLaunchContract({ agent: "worker", cwd, task: "Inspect" });
 		assert.equal(result.ok, true);
 		if (!result.ok) return;
-		assert.deepEqual(result.contract.tools.excludeTools, ["write", "unknown_tool"]);
+		assert.deepEqual(result.contract.tools.excludeTools, [
+			"write",
+			"unknown_tool",
+			"mcp__*",
+			"list_mcp_resources",
+			"list_mcp_resource_templates",
+			"read_mcp_resource",
+		]);
 		assert.deepEqual(result.contract.tools.effectiveAllowlist, ["read"]);
 		assert.match(result.contract.launchContractDigest, /^[a-f0-9]{64}$/);
 	});

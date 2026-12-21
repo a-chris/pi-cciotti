@@ -127,6 +127,17 @@ describe("public child tool plan diagnostics", () => {
 		assert.deepEqual(hostMissingExcluded.requiredChildTools, []);
 		assert.deepEqual(hostMissingExcluded.unavailableHostBuiltins, ["read", "grep"]);
 		assert.match(hostMissingExcluded.warnings[0] ?? "", /host runtime tool availability omitted \[read, grep\]/);
+
+		// excludeTools patterns count as exclusions for the review-lane repository contract too.
+		const hostMissingExcludedByPattern = resolvePiLaunchToolPlan({
+			agentName: "scout",
+			tools: ["read", "grep", "bash"],
+			excludeTools: ["ba*"],
+			hostAvailableBuiltins: ["read", "grep"],
+		});
+		assert.deepEqual(hostMissingExcludedByPattern.effectiveToolAllowlist, ["read", "grep"]);
+		assert.deepEqual(hostMissingExcludedByPattern.unavailableHostBuiltins, ["bash"]);
+		assert.deepEqual(hostMissingExcludedByPattern.requiredChildTools, ["read", "grep"]);
 	});
 
 	it("keeps a scout launch when only a non-repository requested tool is host-pruned", () => {

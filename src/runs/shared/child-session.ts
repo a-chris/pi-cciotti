@@ -8,10 +8,11 @@
  * `createAgentSession` from a pi package module.
  */
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionFactory, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { pinChildCacheRetention } from "../../shared/child-cache-retention.ts";
 import { getAgentDir } from "../../shared/utils.ts";
 import type { ChildRuntimeConfig } from "./child-runtime-config.ts";
+import { isPiProjectTrusted } from "./mcp-builtin-tools.ts";
 import type { RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
 
 export interface ChildSessionEvent {
@@ -37,6 +38,146 @@ interface ChildSessionExtensionError {
 interface ChildHookExtension {
 	name: string;
 	factory: (pi: ExtensionAPI) => void;
+}
+
+/**
+ * Pi 1.10 builtin extension descriptor (see `builtInExtensions` in pi-coding-agent).
+ * The peer types this package compiles against predate `builtin`/`replaceable`, so
+ * the two flags are declared here; the loader reads them off the same object.
+ */
+interface ChildBuiltinExtension {
+	name: string;
+	factory: ExtensionFactory;
+	builtin: true;
+	replaceable: true;
+}
+
+/** Pi 1.10 exports the factories of its builtin extensions (see `builtInExtensions` in pi-coding-agent). */
+type PiBuiltinFactoryExport = "createMcpExtension" | "createCodemodeExtension" | "createToolSearchExtension";
+type PiCodingAgentModuleWithBuiltins = PiCodingAgentModule & {
+	createMcpExtension?: () => ExtensionFactory;
+	createCodemodeExtension?: () => ExtensionFactory;
+	createToolSearchExtension?: () => ExtensionFactory;
+};
+
+interface ChildBuiltinExtensionSpec {
+	/** Extension name Pi's loader looks up for the `builtin:<name>` path. */
+	name: string;
+	factoryExport: PiBuiltinFactoryExport;
+	path: string;
+	/** Tool name in the child allowlist that asks for this builtin (`mcp` = any `mcp__` entry). */
+	trigger: "mcp" | "codemode" | "tool_search";
+}
+
+/**
+ * Pi's builtin extensions a child session loads on demand. `mcp` connects the
+ * configured servers; `codemode` and `tool_search` are the tools that reach MCP
+ * tools Pi does not declare to the model (the default `codemode` exposure and
+ * `deferred`), and a child gets whichever one its resolved exposure needs.
+ */
+const CHILD_BUILTIN_EXTENSIONS: readonly ChildBuiltinExtensionSpec[] = [
+	{ name: "mcp", factoryExport: "createMcpExtension", path: "builtin:mcp", trigger: "mcp" },
+	{ name: "codemode", factoryExport: "createCodemodeExtension", path: "builtin:codemode", trigger: "codemode" },
+	{ name: "tool-search", factoryExport: "createToolSearchExtension", path: "builtin:tool-search", trigger: "tool_search" },
+];
+
+/** True when a child's effective tool allowlist names `mcp__` tools or server patterns. */
+export function childRequestsMcpTools(tools: readonly string[] | undefined): boolean {
+	return tools?.some((tool) => tool.startsWith("mcp__")) === true;
+}
+
+export interface ChildExtensionLoadingSeam {
+	extensionFactories: InlineExtension[];
+	additionalExtensionPaths: string[];
+	/**
+	 * The `builtin:<name>` paths this seam requested. Pi's loader drops a replaceable
+	 * builtin with a warning when another loaded extension registers one of its tools
+	 * or commands, so the child asserts these actually loaded.
+	 */
+	builtinExtensionPaths: string[];
+}
+
+function childRequestsBuiltin(spec: ChildBuiltinExtensionSpec, tools: readonly string[] | undefined): boolean {
+	if (spec.trigger === "mcp") return childRequestsMcpTools(tools);
+	return tools?.includes(spec.trigger) === true;
+}
+
+function missingBuiltinExtensionMessage(agentName: string | undefined, spec: ChildBuiltinExtensionSpec, mcpEntries: readonly string[]): string {
+	const subject = agentName ? `Agent '${agentName}'` : "Child session";
+	const selecting = mcpEntries.length > 0 ? ` selects MCP tools [${mcpEntries.join(", ")}]` : "";
+	const missing = `this Pi runtime does not provide the builtin ${spec.name} extension`;
+	const lead = spec.trigger === "mcp"
+		? `${subject}${selecting}, but ${missing}.`
+		: mcpEntries.length > 0
+			? `${subject}${selecting}, which Pi reaches through the ${spec.trigger} tool, but ${missing}.`
+			: `${subject} names the ${spec.trigger} tool, but ${missing}.`;
+	const remedy = spec.trigger === "mcp"
+		? "remove the mcp: entries from the agent's tools"
+		: `remove the '${spec.trigger}' entry (or the mcp: entries that need it) from the agent's tools`;
+	return `${lead} These tools require Pi 1.10.0 or newer: upgrade Pi, or ${remedy}.`;
+}
+
+/**
+ * Extension seam for one child session. Pi's SDK session does not load builtin
+ * extensions unless it gets both the `builtin: true` factory and the
+ * `builtin:<name>` path, so a child whose allowlist names `mcp__` entries gets
+ * Pi's own `mcp` extension and one whose plan needs them gets the `codemode` or
+ * `tool-search` builtin; every other child loads nothing extra. The `mcp__*`
+ * exclusion an explicit allowlist emits is not in `tools` and never triggers this.
+ */
+export function resolveChildExtensionSeam(
+	launch: Pick<ChildSessionLaunch, "tools" | "hooks" | "extensionPaths" | "runtime">,
+	pi: PiCodingAgentModule,
+): ChildExtensionLoadingSeam {
+	const additionalExtensionPaths = [...launch.extensionPaths];
+	const requested = CHILD_BUILTIN_EXTENSIONS.filter((spec) => childRequestsBuiltin(spec, launch.tools));
+	if (requested.length === 0) {
+		return { extensionFactories: launch.hooks, additionalExtensionPaths, builtinExtensionPaths: [] };
+	}
+	const extensionFactories = [...launch.hooks];
+	const builtinExtensionPaths: string[] = [];
+	const mcpEntries = (launch.tools ?? []).filter((tool) => tool.startsWith("mcp__"));
+	for (const spec of requested) {
+		const create = (pi as PiCodingAgentModuleWithBuiltins)[spec.factoryExport];
+		if (typeof create !== "function") {
+			throw new Error(missingBuiltinExtensionMessage(launch.runtime.agent, spec, mcpEntries));
+		}
+		const builtin: ChildBuiltinExtension = {
+			name: spec.name,
+			factory: create(),
+			builtin: true,
+			replaceable: true,
+		};
+		extensionFactories.push(builtin);
+		if (!additionalExtensionPaths.includes(spec.path)) additionalExtensionPaths.push(spec.path);
+		builtinExtensionPaths.push(spec.path);
+	}
+	return { extensionFactories, additionalExtensionPaths, builtinExtensionPaths };
+}
+
+/**
+ * A loaded extension that registers the same tool or command replaces a
+ * replaceable builtin: Pi drops the builtin and only records a loader warning, so
+ * without this check a child would silently start with none of the tools it asked
+ * for. Fail closed and quote the loader's own warnings.
+ */
+function assertRequestedBuiltinsLoaded(
+	seam: ChildExtensionLoadingSeam,
+	launch: Pick<ChildSessionLaunch, "runtime">,
+	result: { extensions: Array<{ path: string }>; warnings?: Array<{ path: string; warning: string }> },
+): void {
+	if (seam.builtinExtensionPaths.length === 0) return;
+	const loaded = new Set(result.extensions.map(({ path: extensionPath }) => extensionPath));
+	const missing = seam.builtinExtensionPaths.filter((builtinPath) => !loaded.has(builtinPath));
+	if (missing.length === 0) return;
+	const subject = launch.runtime.agent ? `Agent '${launch.runtime.agent}'` : "Child session";
+	const warnings = (result.warnings ?? [])
+		.filter(({ path: warningPath }) => missing.includes(warningPath))
+		.map(({ warning }) => warning);
+	throw new Error(
+		`${subject} requires the builtin child extension${missing.length === 1 ? "" : "s"} ${missing.join(", ")}, but ${missing.length === 1 ? "it was" : "they were"} not loaded`
+			+ `${warnings.length > 0 ? `: ${warnings.join("; ")}` : ", and the loader reported no warning."}`,
+	);
 }
 
 export type ChildSessionStorage =
@@ -253,13 +394,24 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				? await pi.ModelRuntime.create()
 				: await sharedRuntime(pi);
 			const agentDir = getAgentDir();
-			const settingsManager = pi.SettingsManager.create(launch.cwd, agentDir);
+			// Pi's `SettingsManager.create` trusts the project by default. Give the child the
+			// same trust decision the launch resolver used, so its builtin `mcp` extension
+			// cannot read an untrusted `<cwd>/.pi/mcp.json` the resolver refused to read
+			// (nor any other trust-gated project resource).
+			const settingsManager = pi.SettingsManager.create(launch.cwd, agentDir, {
+				projectTrusted: isPiProjectTrusted(agentDir, launch.cwd),
+			});
 			// Foreground children share Pi's global theme with the parent, so reinitializing it
 			// would overwrite the parent's active light/dark appearance. Detached runners have
 			// no initialized theme and must initialize one for headless extension renderers.
 			const themeKey = Symbol.for("@earendil-works/pi-coding-agent:theme");
 			const themeInitialized = Boolean((globalThis as Record<symbol, unknown>)[themeKey]);
 			if (!themeInitialized && typeof pi.initTheme === "function") pi.initTheme(settingsManager.getTheme());
+			// Resolved before the loader exists: a child that names MCP tools needs Pi's
+			// builtin `mcp` extension plus the discovery tool its exposure needs, and an
+			// unsupported Pi fails here instead of starting a child that would silently
+			// have no MCP tools.
+			const seam = resolveChildExtensionSeam(launch, pi);
 			const loader = new pi.DefaultResourceLoader({
 				cwd: launch.cwd,
 				agentDir,
@@ -269,8 +421,8 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				noPromptTemplates: true,
 				noThemes: true,
 				noContextFiles: launch.noContextFiles,
-				additionalExtensionPaths: launch.extensionPaths,
-				extensionFactories: launch.hooks,
+				additionalExtensionPaths: seam.additionalExtensionPaths,
+				extensionFactories: seam.extensionFactories,
 				extensionsOverride: prioritizeChildPromptRuntime,
 				...(launch.systemPrompt !== undefined ? { systemPrompt: launch.systemPrompt } : {}),
 				...(launch.appendSystemPrompt !== undefined ? { appendSystemPrompt: [launch.appendSystemPrompt] } : {}),
@@ -278,11 +430,15 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			const open = async () => {
 				const requiredPaths = new Set((launch.requiredExtensions ?? []).map(({ path }) => path));
 				applyProcessEnv(launch.processEnv);
-				if (!resetExtensionCacheOnReload(loader) && (launch.ambientExtensions || launch.extensionPaths.length)) launch.onExtensionError?.({ extensionPath: "<loader>", event: "load", error: new Error("pi's extension cache reset is unavailable; extensions loaded into this child share module state with other sessions in this process.") });
+				if (!resetExtensionCacheOnReload(loader) && (launch.ambientExtensions || seam.additionalExtensionPaths.length)) launch.onExtensionError?.({ extensionPath: "<loader>", event: "load", error: new Error("pi's extension cache reset is unavailable; extensions loaded into this child share module state with other sessions in this process.") });
 				await loader.reload();
+				const inspectExtensions = requiredPaths.size > 0 || seam.builtinExtensionPaths.length > 0;
+				const extensionsResult = inspectExtensions ? loader.getExtensions() : undefined;
 				const loadErrors = requiredPaths.size > 0
-					? loader.getExtensions().errors.filter(({ path }) => requiredPaths.has(path)) : [];
+					? extensionsResult!.errors.filter(({ path }) => requiredPaths.has(path)) : [];
 				if (loadErrors.length > 0) throw new Error(`Required child extension failed to load: ${loadErrors.map(({ path, error }) => `${path}: ${error}`).join("; ")}`);
+				if (extensionsResult) assertRequestedBuiltinsLoaded(seam, launch, extensionsResult);
+
 				const queued = flushQueuedProviderRegistrations(loader, modelRuntime, launch.onExtensionError, requiredPaths);
 				const inherited = launch.parentProviderRegistry
 					? inheritParentProviders(modelRuntime, launch.parentProviderRegistry, queued.claimedProviderIds, launch.onExtensionError)

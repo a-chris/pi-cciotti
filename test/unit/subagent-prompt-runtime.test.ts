@@ -713,22 +713,69 @@ describe("subagent prompt runtime", () => {
 				registerTool() {},
 			} as { on(event: string, handler: (payload?: unknown) => unknown): void; getAllTools(): Array<{ name: string }>; registerTool(): void }, childConfig({
 				agent: "worker",
-				requiredTools: ["read", "rust_symbols_workspace_symbols", "fixture_search"],
-				mcpDirectTools: ["rust_symbols_workspace_symbols"],
+				requiredTools: ["read", "mcp__rust_symbols__workspace_symbols", "fixture_search"],
+				mcpDirectTools: ["mcp__rust_symbols__workspace_symbols"],
 				toolDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
 			}));
 
-			assert.throws(() => handlers.get("agent_start")?.({}), /requested unavailable child tools: rust_symbols_workspace_symbols, fixture_search/);
+			assert.throws(() => handlers.get("agent_start")?.({}), /requested unavailable child tools: mcp__rust_symbols__workspace_symbols, fixture_search/);
 			const diagnostic = diagnostics[0];
 			assert.deepEqual(diagnostic, {
 				agent: "worker",
-				required: ["read", "rust_symbols_workspace_symbols", "fixture_search"],
+				required: ["read", "mcp__rust_symbols__workspace_symbols", "fixture_search"],
 				available: ["read"],
-				missing: ["rust_symbols_workspace_symbols", "fixture_search"],
-				missingMcpDirectTools: ["rust_symbols_workspace_symbols"],
+				missing: ["mcp__rust_symbols__workspace_symbols", "fixture_search"],
+				missingMcpDirectTools: ["mcp__rust_symbols__workspace_symbols"],
 			});
-			assert.match(formatChildToolDiagnostic(diagnostic!), /host\/pi-mcp-adapter registration problem/);
+			assert.match(formatChildToolDiagnostic(diagnostic!), /Missing exact MCP tool names: mcp__rust_symbols__workspace_symbols/);
+			assert.match(formatChildToolDiagnostic(diagnostic!), /Prefer an `mcp:server` selector/);
+			assert.match(formatChildToolDiagnostic(diagnostic!), /pi mcp add/);
 			assert.match(formatChildToolDiagnostic(diagnostic!), /fixture_search/);
+		}
+	});
+
+	it("keeps a whole-server MCP pattern satisfied while its namespace is pending and diagnoses zero matches", () => {
+		{
+			const diagnostics: Array<ChildToolDiagnostic | undefined> = [];
+			const handlers = new Map<string, (payload?: unknown) => unknown>();
+			let pendingNamespaces = [{ namespace: { name: "mcp__notion" } }];
+
+			registerSubagentPromptRuntime({
+				on(event: string, handler: (payload?: unknown) => unknown) {
+					handlers.set(event, handler);
+				},
+				getAllTools: () => [{ name: "read" }],
+				getPendingNamespaces: () => pendingNamespaces,
+				registerTool() {},
+			} as {
+				on(event: string, handler: (payload?: unknown) => unknown): void;
+				getAllTools(): Array<{ name: string }>;
+				getPendingNamespaces(): Array<{ namespace: { name: string } }>;
+				registerTool(): void;
+			}, childConfig({
+				agent: "worker",
+				requiredTools: ["read", "mcp__notion__*"],
+				mcpDirectTools: ["mcp__notion__*"],
+				toolDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+			}));
+
+			// The server namespace is still connecting: the pattern is satisfied.
+			handlers.get("agent_start")?.({});
+			assert.deepEqual(diagnostics, [undefined]);
+
+			// Once the namespace is gone with no matching registered tool, the pattern fails.
+			pendingNamespaces = [];
+			assert.throws(() => handlers.get("agent_start")?.({}), /requested unavailable child tools: mcp__notion__\*/);
+			assert.deepEqual(diagnostics.at(-1), {
+				agent: "worker",
+				required: ["read", "mcp__notion__*"],
+				available: ["read"],
+				missing: ["mcp__notion__*"],
+				missingMcpDirectTools: ["mcp__notion__*"],
+			});
+			const message = formatChildToolDiagnostic(diagnostics.at(-1)!);
+			assert.match(message, /No registered tool or pending server namespace matched the MCP selector pattern: mcp__notion__\*/);
+			assert.match(message, /pi mcp add/);
 		}
 	});
 

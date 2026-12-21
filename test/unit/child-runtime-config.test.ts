@@ -69,8 +69,36 @@ describe("child runtime config", () => {
 		assert.equal(evaluateChildToolDiagnostic(baseConfig(), ["read"]), undefined);
 		assert.equal(evaluateChildToolDiagnostic(baseConfig({ requiredTools: ["read"] }), ["read", "write"]), undefined);
 		assert.deepEqual(
-			evaluateChildToolDiagnostic(baseConfig({ agent: "worker", requiredTools: ["read", "mcp_search"], mcpDirectTools: ["mcp_search"] }), ["read"]),
-			{ agent: "worker", required: ["read", "mcp_search"], available: ["read"], missing: ["mcp_search"], missingMcpDirectTools: ["mcp_search"] },
+			evaluateChildToolDiagnostic(baseConfig({ agent: "worker", requiredTools: ["read", "mcp__server__search"], mcpDirectTools: ["mcp__server__search"] }), ["read"]),
+			{ agent: "worker", required: ["read", "mcp__server__search"], available: ["read"], missing: ["mcp__server__search"], missingMcpDirectTools: ["mcp__server__search"] },
+		);
+		assert.deepEqual(
+			evaluateChildToolDiagnostic(baseConfig({ agent: "worker", requiredTools: ["mcp__server__search"], mcpDirectTools: ["mcp__server__*", "mcp__server__read"] }), ["mcp__server__read", "mcp__server__write"]),
+			{ agent: "worker", required: ["mcp__server__search"], available: ["mcp__server__read", "mcp__server__write"], missing: ["mcp__server__search"] },
+		);
+	});
+
+	it("matches whole-server pattern requirements against registered tools or pending namespaces", () => {
+		const patternConfig = baseConfig({ agent: "worker", requiredTools: ["read", "mcp__server__*"], mcpDirectTools: ["mcp__server__*"] });
+		// A registered tool of the server matches the whole-server pattern.
+		assert.equal(evaluateChildToolDiagnostic(patternConfig, ["read", "mcp__server__search"]), undefined);
+		// A pending namespace covers the pattern while the server connects.
+		assert.equal(evaluateChildToolDiagnostic(patternConfig, ["read"], ["mcp__server"]), undefined);
+		// Another server's pending namespace does not cover it.
+		const missing = {
+			agent: "worker",
+			required: ["read", "mcp__server__*"],
+			available: ["read"],
+			missing: ["mcp__server__*"],
+			missingMcpDirectTools: ["mcp__server__*"],
+		};
+		assert.deepEqual(evaluateChildToolDiagnostic(patternConfig, ["read"], ["mcp__other"]), missing);
+		// No matching tool and no pending namespace is a missing requirement, not silent success.
+		assert.deepEqual(evaluateChildToolDiagnostic(patternConfig, ["read"]), missing);
+		// Exact names still need a registered tool: a pending namespace cannot confirm them.
+		assert.deepEqual(
+			evaluateChildToolDiagnostic(baseConfig({ agent: "worker", requiredTools: ["mcp__server__search"], mcpDirectTools: ["mcp__server__search"] }), ["read"], ["mcp__server"]),
+			{ agent: "worker", required: ["mcp__server__search"], available: ["read"], missing: ["mcp__server__search"], missingMcpDirectTools: ["mcp__server__search"] },
 		);
 	});
 });

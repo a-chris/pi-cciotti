@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { andCostFromProvider, andTotalCostFromProvider, sumResultsCost, sumResultsUsage } from "../../src/shared/utils.ts";
+import { andCostFromProvider, andTotalCostFromProvider, normalizeAdoptedUsage, sumResultsCost, sumResultsUsage } from "../../src/shared/utils.ts";
 import type { SingleResult, Usage } from "../../src/shared/types.ts";
 
 function resultWithUsage(usage: Usage): SingleResult {
@@ -45,6 +45,31 @@ describe("andTotalCostFromProvider", () => {
 		assert.equal(andTotalCostFromProvider(false, { costFromProvider: true }), false);
 		assert.equal(andTotalCostFromProvider(true, undefined), true);
 		assert.equal(andTotalCostFromProvider(undefined, undefined), undefined);
+	});
+});
+
+describe("normalizeAdoptedUsage", () => {
+	it("treats a non-empty persisted usage record without the flag as an estimate", () => {
+		const legacy: Usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.01, turns: 1 };
+
+		assert.deepEqual(normalizeAdoptedUsage(legacy), { ...legacy, costFromProvider: false });
+		assert.equal(normalizeAdoptedUsage({ ...legacy, costFromProvider: true })?.costFromProvider, true);
+		assert.equal(Object.prototype.hasOwnProperty.call(
+			normalizeAdoptedUsage({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 }) ?? {},
+			"costFromProvider",
+		), false);
+	});
+
+	it("keeps an adopted legacy estimate from being upgraded by a billed sibling", () => {
+		const legacy = normalizeAdoptedUsage({ input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.01, turns: 1 });
+		assert.ok(legacy);
+		const results = [
+			resultWithUsage(legacy),
+			resultWithUsage({ input: 20, output: 7, cacheRead: 0, cacheWrite: 0, cost: 0.03, turns: 2, costFromProvider: true }),
+		];
+
+		assert.deepEqual(sumResultsCost(results), { inputTokens: 30, outputTokens: 12, costUsd: 0.04 });
+		assert.equal(sumResultsUsage(results).costFromProvider, false);
 	});
 });
 

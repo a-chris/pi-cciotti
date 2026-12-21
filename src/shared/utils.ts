@@ -352,6 +352,15 @@ export function andCostFromProvider(current: boolean | undefined, next: boolean 
 	return current === true || next === true ? true : undefined;
 }
 
+/** Normalize a `Usage` adopted from persisted data. A non-empty record without
+ *  `costFromProvider` predates the flag (or is a projection), so it is an estimate,
+ *  never an unobserved turn; an all-zero record stays neutral. */
+export function normalizeAdoptedUsage(usage: Usage | undefined): Usage | undefined {
+	if (!usage || usage.costFromProvider === true || usage.costFromProvider === false) return usage;
+	if (usage.input === 0 && usage.output === 0 && usage.cacheRead === 0 && usage.cacheWrite === 0 && usage.cost === 0 && usage.turns === 0) return usage;
+	return { ...usage, costFromProvider: false };
+}
+
 /** AND a projected `CostSummary` into the run total. A summary that exists but omits
  *  `costFromProvider` is an estimate (projection emits only `true`); a missing summary
  *  contributes nothing. */

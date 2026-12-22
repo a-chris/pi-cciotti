@@ -459,9 +459,12 @@ export default function registerSubagentPromptRuntime(pi: ExtensionAPI, config?:
 	});
 	onRuntimeEvent("agent_start", () => {
 		if (!config.requiredTools) return;
+		// Pi's ToolInfo carries `exposure`; the peer shim types predate the field.
+		// Hidden tools stay registered, are not reachable, and cannot satisfy a required name.
+		const tools = pi.getAllTools() as Array<{ name: string; exposure?: string }>;
 		const diagnostic = evaluateChildToolDiagnostic(
 			config,
-			pi.getAllTools().map((tool) => tool.name),
+			tools.filter((tool) => tool.exposure !== "hidden").map((tool) => tool.name),
 			readPendingNamespaceNames(pi),
 		);
 		config.toolDiagnostic?.(diagnostic);

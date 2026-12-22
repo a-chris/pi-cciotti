@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -47,13 +46,6 @@ function createMcpFixture(): McpFixture {
 	};
 }
 
-function coreToolName(server: string, tool: string): string {
-	const name = `mcp__${server}__${tool}`.replace(/[^A-Za-z0-9_]/g, "_");
-	if (name.length <= 64) return name;
-	const hash = createHash("sha256").update(`${server}\0${tool}`).digest("hex").slice(0, 8);
-	return `${name.slice(0, 64 - hash.length - 1)}_${hash}`;
-}
-
 describe("MCP builtin selectors", () => {
 	it("splits server and tool selectors, trims trailing slashes, and dedupes", () => {
 		const parsed = parseMcpBuiltinSelectors(["notion", "notion/", "blobs", "blobs/search", "/"]);
@@ -84,7 +76,7 @@ describe("MCP builtin selectors", () => {
 		const longServer = `server-${"a".repeat(30)}`;
 		const longTool = `tool_${"b".repeat(40)}`;
 		const translated = translateMcpToolName(longServer, longTool);
-		assert.equal(translated, coreToolName(longServer, longTool));
+		assert.equal(translated, "mcp__server_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa__tool_bbbbbb_256945a1");
 		assert.equal(translated.length, 64);
 		assert.match(translated, /_[0-9a-f]{8}$/);
 	});

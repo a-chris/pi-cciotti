@@ -782,6 +782,44 @@ describe("subagent prompt runtime", () => {
 
 
 
+	it("treats hidden registered tools as unavailable for required tool diagnostics", () => {
+		{
+			const diagnostics: Array<ChildToolDiagnostic | undefined> = [];
+			const handlers = new Map<string, (payload?: unknown) => unknown>();
+
+			registerSubagentPromptRuntime({
+				on(event: string, handler: (payload?: unknown) => unknown) {
+					handlers.set(event, handler);
+				},
+				getAllTools: () => [
+					{ name: "read", exposure: "default" },
+					{ name: "mcp__notion__secret", exposure: "hidden" },
+				],
+				registerTool() {},
+			} as {
+				on(event: string, handler: (payload?: unknown) => unknown): void;
+				getAllTools(): Array<{ name: string; exposure?: string }>;
+				registerTool(): void;
+			}, childConfig({
+				agent: "worker",
+				requiredTools: ["read", "mcp__notion__secret"],
+				mcpDirectTools: ["mcp__notion__secret"],
+				toolDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+			}));
+
+			assert.throws(() => handlers.get("agent_start")?.({}), /requested unavailable child tools: mcp__notion__secret/);
+			assert.deepEqual(diagnostics[0], {
+				agent: "worker",
+				required: ["read", "mcp__notion__secret"],
+				available: ["read"],
+				missing: ["mcp__notion__secret"],
+				missingMcpDirectTools: ["mcp__notion__secret"],
+			});
+		}
+	});
+
+
+
 	it("filters parent-only artifacts from polluted fork context while preserving ordinary history", () => {
 		let contextHandler: ((event: { messages: unknown[] }) => { messages: unknown[] } | undefined) | undefined;
 		registerSubagentPromptRuntime({

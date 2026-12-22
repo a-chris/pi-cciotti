@@ -16,11 +16,21 @@ function fileBarrier(file: string): Promise<void> {
 	return new Promise((resolve, reject) => {
 		// libuv on Windows compares long event paths against this watch path; expand TEMP's 8.3 aliases.
 		const watcher = fs.watch(fs.realpathSync.native(path.dirname(file)), check);
-		const deadline = setTimeout(() => { watcher.close(); reject(new Error(`Missing barrier: ${file}`)); }, 15_000);
+		// FSEvents/kqueue can drop or delay a create that races watcher startup under load;
+		// poll as the fallback so the barrier does not hang on a missed event.
+		const poll = setInterval(check, 25);
+		const deadline = setTimeout(() => {
+			cleanup();
+			reject(new Error(`Missing barrier: ${file}`));
+		}, 15_000);
+		function cleanup() {
+			clearTimeout(deadline);
+			clearInterval(poll);
+			watcher.close();
+		}
 		function check() {
 			if (!fs.existsSync(file)) return;
-			clearTimeout(deadline);
-			watcher.close();
+			cleanup();
 			resolve();
 		}
 		check();

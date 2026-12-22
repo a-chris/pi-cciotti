@@ -11,6 +11,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { collectHostPeerImports } from "./host-peer-import-graph.ts";
 
 export const JITI_ALIAS_ENV = "JITI_ALIAS";
@@ -153,12 +154,13 @@ export function _testResetAliasesCache(): void {
 	resolvedAliasesCache = undefined;
 }
 
-/** Default runner entry derived from this module's location. */
+/** Default runner entry derived from this module's location (.ts in source, .js in the built package). */
 let defaultRunnerEntry: string | undefined;
-const __dirname = path.dirname(new URL(import.meta.url).pathname);
+const currentModulePath = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(currentModulePath);
 function getDefaultRunnerEntry(): string {
 	if (!defaultRunnerEntry) {
-		defaultRunnerEntry = path.join(__dirname, "subagent-runner.ts");
+		defaultRunnerEntry = path.join(__dirname, `subagent-runner${path.extname(currentModulePath)}`);
 	}
 	return defaultRunnerEntry;
 }

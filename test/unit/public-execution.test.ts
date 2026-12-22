@@ -211,7 +211,7 @@ describe("public subagent execution normalization", () => {
 			{ parallel: [{ agent: "worker" }] },
 			{ concurrency: 2 },
 		] as const) {
-			const result = normalizePublicSubagentExecution(params);
+			const result = normalizePublicSubagentExecution(params as never);
 			assert.equal(result.ok, false, JSON.stringify(params));
 			if (!result.ok) assert.match(result.error, /non-empty workflowScript or workflowScriptPath for orchestration/);
 		}

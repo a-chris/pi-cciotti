@@ -57,6 +57,7 @@
   //
   // npm-background.mjs: bwrap (Bubblewrap) is an optional sandboxing binary invoked via
   // spawnSync on Linux x64; it is not a JavaScript dependency.
+  // agent-memory.test.ts: mkfifo is a POSIX FIFO fixture binary, not a JavaScript dependency.
   //
   // pi-coding-agent shim: declaration files reference internal modules unresolvable outside
   // the package; knip 6 reads .d.ts files for unresolved imports.
@@ -66,6 +67,7 @@
     "src/runs/shared/tool-timeout.ts": ["duplicates"],
     "src/api/external-runs.ts": ["duplicates"],
     "test/smoke/npm-background.mjs": ["binaries"],
+    "test/unit/agent-memory.test.ts": ["binaries"],
     "test/fixtures/pi-coding-agent-shim/**": ["unlisted", "unresolved"]
   }
 }

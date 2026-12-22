@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import type { Model } from "@earendil-works/pi-ai";
 import { opencodeSessionHeaders, withOpencodeSessionHeaders } from "../../src/shared/opencode-session-headers.ts";
@@ -69,13 +70,13 @@ describe("detached model requests", () => {
 	}
 
 	it("every one of them attaches OpenCode session routing", () => {
-		const root = new URL("../../src/", import.meta.url);
-		const detached = sourceFiles(root.pathname).filter((file) => {
+		const root = fileURLToPath(new URL("../../src/", import.meta.url));
+		const detached = sourceFiles(root).filter((file) => {
 			const text = fs.readFileSync(file, "utf8");
 			return DETACHED_REQUEST.test(text) && !ROUTING_HELPER.test(text);
 		});
 		assert.deepEqual(
-			detached.map((file) => path.relative(root.pathname, file)),
+			detached.map((file) => path.relative(root, file)),
 			[],
 			"a detached model request must merge OpenCode routing headers itself",
 		);

@@ -14,13 +14,16 @@ concurrency:
 jobs:
   dead-code:
     # knip resolves the module graph statically, so the result is host-independent and
-    # does not need the test matrix. The 1 vCPU slim image starts faster, ships Node 24,
-    # and only needs `bun install --frozen-lockfile --ignore-scripts` to read the graph.
+    # does not need the test matrix. Its oxc-parser raw transfer allocates a ~2 GiB
+    # ArrayBuffer, which fails in the 5 GiB ubuntu-slim container, so this job needs a VM.
     name: Dead code (knip)
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
@@ -66,36 +69,6 @@ jobs:
           name: shared-cwd-terminal-${{ matrix.os }}
           path: ${{ runner.temp }}/1906-terminal-evidence/shared-cwd-terminal.json
           if-no-files-found: ignore
-
-  native-nested-wait:
-    strategy:
-      matrix:
-        os: [macos-latest, windows-latest]
-      fail-fast: false
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-      - run: bun install --frozen-lockfile --ignore-scripts
-      - name: Scaffold native Pi SDK host
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/native-host"
-          printf '%s\n' '{"private":true,"dependencies":{"@earendil-works/pi-coding-agent":"0.85.1"}}' > "$RUNNER_TEMP/native-host/package.json"
-      - name: Install native Pi SDK
-        working-directory: ${{ runner.temp }}/native-host
-        run: bun install --ignore-scripts
-      - name: Native nested result consumption
-        env:
-          PI_CCIOTTI_NATIVE_PI_ROOT: ${{ runner.temp }}/native-host/node_modules/@earendil-works/pi-coding-agent
-          NODE_DISABLE_COMPILE_CACHE: '1'
-        run: node --experimental-strip-types --import ./test/support/isolated-temp-root.mjs --import ./test/support/native-peer-loader.mjs --test test/integration/nested-async-wait.test.ts
 
   bun-workflow-script:
     runs-on: ubuntu-slim

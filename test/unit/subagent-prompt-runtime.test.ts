@@ -24,7 +24,7 @@ import registerSubagentPromptRuntime, {
 } from "../../src/runs/shared/subagent-prompt-runtime.ts";
 
 function childConfig(overrides: Partial<ChildRuntimeConfig> = {}): ChildRuntimeConfig {
-	return { depth: 1, waitTool: { enabled: true }, fast: false, ...overrides };
+	return { waitTool: { enabled: true }, fast: false, ...overrides };
 }
 
 it("does not skip drain for in-process child sessions when hasUI is true", async () => {
@@ -32,12 +32,11 @@ it("does not skip drain for in-process child sessions when hasUI is true", async
 	const listeners = new Map<string, Array<() => void>>();
 	const held: boolean[] = [];
 	const sessionId = "reviewer-ui-session.jsonl";
-	const runtimeState = {
-		foregroundRuns: new Map([["fg", {
-			runId: "fg", mode: "single", cwd: "/tmp", sessionId, updatedAt: 1,
-			children: [{ agent: "reviewer", index: 0, status: "detached", updatedAt: 1 }],
-		}]]),
-	} as SubagentState;
+	const foregroundRuns = new Map([["fg", {
+		runId: "fg", mode: "single", cwd: "/tmp", sessionId, updatedAt: 1,
+		children: [{ agent: "reviewer", index: 0, status: "detached", updatedAt: 1 }],
+	}]]);
+	const runtimeState = { foregroundRuns } as SubagentState;
 	const ctx = { hasUI: true, sessionManager: { getSessionFile: () => sessionId } };
 	const emit = async (name: string, event: unknown) => { for (const fn of handlers.get(name) ?? []) await fn(event, ctx); };
 	registerSubagentPromptRuntime({
@@ -51,7 +50,7 @@ it("does not skip drain for in-process child sessions when hasUI is true", async
 	await new Promise((resolve) => setTimeout(resolve, 30));
 	assert.equal(settled, false);
 	assert.deepEqual(held, [true]);
-	runtimeState.foregroundRuns.get("fg")!.children[0]!.status = "completed";
+	foregroundRuns.get("fg")!.children[0]!.status = "completed";
 	for (const handler of listeners.get(SUBAGENT_FOREGROUND_COMPLETE_EVENT) ?? []) handler();
 	await ended;
 	assert.equal(settled, true);
@@ -136,9 +135,7 @@ it("registered child bg_wait discovers nested personas and agent_end drains the 
 
 function supervisorConfig(overrides: Partial<ChildRuntimeConfig> = {}): ChildRuntimeConfig {
 	return childConfig({
-		orchestratorTarget: "subagent-chat-parent",
 		orchestratorSessionId: "session-parent",
-		supervisorChannelDir: path.join(os.tmpdir(), "subagent-supervisor-runtime-test"),
 		runId: "run-123",
 		agent: "worker",
 		childIndex: 0,

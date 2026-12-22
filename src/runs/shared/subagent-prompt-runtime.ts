@@ -48,6 +48,18 @@ function isString(value: RuntimeValue): value is string {
 	return typeof value === "string";
 }
 
+/** Pending namespace names from `pi.getPendingNamespaces()`; empty on a Pi that lacks the reader. */
+function readPendingNamespaceNames(pi: ExtensionAPI): string[] {
+	const reader = (pi as ExtensionAPI & { getPendingNamespaces?: () => unknown }).getPendingNamespaces;
+	if (typeof reader !== "function") return [];
+	const pending: unknown = reader.call(pi);
+	if (!Array.isArray(pending)) return [];
+	return pending.flatMap((entry) => {
+		const name = (entry as { namespace?: { name?: unknown } } | undefined)?.namespace?.name;
+		return typeof name === "string" && name ? [name] : [];
+	});
+}
+
 function isFunction(value: RuntimeValue): value is (...args: never[]) => unknown {
 	return typeof value === "function";
 }
@@ -447,7 +459,14 @@ export default function registerSubagentPromptRuntime(pi: ExtensionAPI, config?:
 	});
 	onRuntimeEvent("agent_start", () => {
 		if (!config.requiredTools) return;
-		const diagnostic = evaluateChildToolDiagnostic(config, pi.getAllTools().map((tool) => tool.name));
+		// Pi's ToolInfo carries `exposure`; the peer shim types predate the field.
+		// Hidden tools stay registered, are not reachable, and cannot satisfy a required name.
+		const tools = pi.getAllTools() as Array<{ name: string; exposure?: string }>;
+		const diagnostic = evaluateChildToolDiagnostic(
+			config,
+			tools.filter((tool) => tool.exposure !== "hidden").map((tool) => tool.name),
+			readPendingNamespaceNames(pi),
+		);
 		config.toolDiagnostic?.(diagnostic);
 		if (diagnostic) throw new Error(formatChildToolDiagnostic(diagnostic));
 	});

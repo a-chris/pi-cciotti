@@ -3,6 +3,7 @@ import type { ThinkingLevel } from "../../shared/model-info.ts";
 import type { NestedPathEntry } from "./nested-path.ts";
 import type { ResolvedWaitToolConfig } from "../background/wait-config.ts";
 import type { ChildToolDiagnostic } from "./tool-availability.ts";
+import { toolPatternRegExp } from "./mcp-builtin-tools.ts";
 import type { ResolvedSubagentCapabilityCeiling } from "./capability-ceiling.ts";
 import type { RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
 
@@ -73,11 +74,42 @@ export interface ChildRuntimeConfig {
 	fast: boolean;
 }
 
+/**
+ * Whether a `*` pattern requirement can be met by a pending namespace. Tools of
+ * namespace `mcp__<server>` are named `mcp__<server>__<tool>` (Pi's codemode and
+ * tool_search match pending tools on that `namespace + "__"` boundary), so the
+ * pattern's literal prefix before its first `*` must be compatible with it.
+ */
+function patternCoversPendingNamespace(pattern: string, pendingNamespaces: readonly string[]): boolean {
+	const star = pattern.indexOf("*");
+	if (star === -1) return false;
+	const literalPrefix = pattern.slice(0, star);
+	return pendingNamespaces.some((namespace) => {
+		const boundary = `${namespace}__`;
+		return literalPrefix.startsWith(boundary) || boundary.startsWith(literalPrefix);
+	});
+}
+
 /** Compute the child tool-availability diagnostic; undefined when every required tool is present. */
-export function evaluateChildToolDiagnostic(config: Pick<ChildRuntimeConfig, "agent" | "requiredTools" | "mcpDirectTools">, availableTools: string[]): ChildToolDiagnostic | undefined {
+export function evaluateChildToolDiagnostic(
+	config: Pick<ChildRuntimeConfig, "agent" | "requiredTools" | "mcpDirectTools">,
+	availableTools: string[],
+	/** Pending namespace names from `pi.getPendingNamespaces()` (for example `mcp__notion`). */
+	pendingNamespaces: readonly string[] = [],
+): ChildToolDiagnostic | undefined {
 	if (!config.requiredTools) return undefined;
 	const available = new Set(availableTools);
-	const missing = config.requiredTools.filter((name) => !available.has(name));
+	const patternCache = new Map<string, RegExp>();
+	const matchesPattern = (pattern: string): boolean => {
+		const regexp = patternCache.get(pattern) ?? toolPatternRegExp(pattern);
+		patternCache.set(pattern, regexp);
+		return availableTools.some((tool) => regexp.test(tool));
+	};
+	const missing = config.requiredTools.filter((name) => {
+		if (available.has(name)) return false;
+		if (!name.includes("*")) return true;
+		return !matchesPattern(name) && !patternCoversPendingNamespace(name, pendingNamespaces);
+	});
 	if (missing.length === 0) return undefined;
 	const missingMcpDirectTools = config.mcpDirectTools?.length ? missing.filter((name) => config.mcpDirectTools!.includes(name)) : [];
 	return {

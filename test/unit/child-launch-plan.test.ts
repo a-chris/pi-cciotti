@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import type { AgentConfig } from "../../src/agents/agents.ts";
+import { buildInProcessChildLaunch } from "../../src/runs/shared/child-launch.ts";
 import { planChildLaunch, resolveStepBehavior } from "../../src/runs/shared/child-launch-plan.ts";
+import { PI_SUBAGENT_EXTENSION_BINDINGS_ENV } from "../../src/runs/shared/extension-bindings.ts";
 
 const agent = {
 	name: "worker",
@@ -101,5 +105,100 @@ describe("child launch planning", () => {
 		});
 
 		assert.equal(plan.behavior.progress, false);
+	});
+});
+
+describe("child launch MCP session emission", () => {
+	const closure = ["mcp__*", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
+
+	it("emits MCP exclusions alongside an explicit allowlist that names no MCP selector", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-launch-mcp-"));
+		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = path.join(root, "agent");
+		try {
+			const launch = buildInProcessChildLaunch({
+				host: "runner",
+				cwd: root,
+				childAgentName: "worker",
+				childIndex: 0,
+				sessionEnabled: false,
+				inheritProjectContext: false,
+				inheritGlobalContext: false,
+				inheritSkills: false,
+				tools: ["read"],
+			});
+			assert.deepEqual(launch.session.tools, ["read"]);
+			assert.deepEqual(launch.session.excludeTools, closure);
+			assert.equal(launch.session.tools?.includes("codemode"), false);
+			assert.equal(launch.session.tools?.includes("tool_search"), false);
+			assert.deepEqual(Object.keys(launch.session.processEnv ?? {}), [PI_SUBAGENT_EXTENSION_BINDINGS_ENV]);
+			assert.equal("MCP_DIRECT_TOOLS" in (launch.session.processEnv ?? {}), false);
+		} finally {
+			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("emits a raw mcp__* allowlist without MCP exclusions", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-launch-mcp-raw-"));
+		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = path.join(root, "agent");
+		try {
+			const launch = buildInProcessChildLaunch({
+				host: "runner",
+				cwd: root,
+				childAgentName: "worker",
+				childIndex: 0,
+				sessionEnabled: false,
+				inheritProjectContext: false,
+				inheritGlobalContext: false,
+				inheritSkills: false,
+				tools: ["read", "codemode", "tool_search", "mcp__*"],
+			});
+			assert.deepEqual(launch.session.tools, ["read", "codemode", "tool_search", "mcp__*"]);
+			assert.equal(launch.session.excludeTools, undefined);
+			assert.deepEqual(launch.config.requiredTools, ["read", "codemode", "tool_search", "mcp__*"]);
+			assert.equal("mcpDirectTools" in launch.config, false);
+			assert.equal("MCP_DIRECT_TOOLS" in (launch.session.processEnv ?? {}), false);
+		} finally {
+			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("emits the translated MCP entry without exclusions when a selector is declared", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-launch-mcp-"));
+		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+		const agentDir = path.join(root, "agent");
+		process.env.PI_CODING_AGENT_DIR = agentDir;
+		try {
+			fs.mkdirSync(agentDir, { recursive: true });
+			fs.writeFileSync(path.join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { notion: { command: "notion-mcp" } } }), "utf-8");
+			const launch = buildInProcessChildLaunch({
+				host: "runner",
+				cwd: root,
+				childAgentName: "worker",
+				childIndex: 0,
+				sessionEnabled: false,
+				inheritProjectContext: false,
+				inheritGlobalContext: false,
+				inheritSkills: false,
+				tools: ["read"],
+				mcpDirectTools: ["notion"],
+			});
+			// Under Pi's default codemode exposure the selected server also needs the codemode
+			// tool in the child allowlist, or its tools stay unreachable to the model.
+			assert.deepEqual(launch.session.tools, ["read", "mcp__notion__*", "codemode"]);
+			assert.equal(launch.session.excludeTools, undefined);
+			assert.deepEqual(launch.config.mcpDirectTools, ["mcp__notion__*"]);
+			assert.deepEqual(launch.config.requiredTools, ["read", "mcp__notion__*"]);
+			assert.equal("MCP_DIRECT_TOOLS" in (launch.session.processEnv ?? {}), false);
+		} finally {
+			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+			fs.rmSync(root, { recursive: true, force: true });
+		}
 	});
 });

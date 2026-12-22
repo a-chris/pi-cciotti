@@ -15,7 +15,7 @@ import { assertThinkingWithinCeiling, intersectThinkingCeilings, type ThinkingLe
 import { SUBAGENT_LIFECYCLE_ARTIFACT_VERSION, type ArtifactDirPreference, type ArtifactPaths, type JsonSchemaObject, type OutputMode } from "../shared/types.ts";
 import { capabilityCeilingAgentRestrictionMessage, intersectSubagentCapabilityCeilings, type ResolvedSubagentCapabilityCeiling, type SubagentCapabilityAudit } from "../runs/shared/capability-ceiling.ts";
 import { resolvePermissionRules } from "../runs/shared/permissions.ts";
-import type { ResolvedMcpDirectToolSelection } from "../runs/shared/mcp-direct-tool-allowlist.ts";
+import type { McpBuiltinToolSelection } from "../runs/shared/mcp-builtin-tools.ts";
 import { resolveStepBehavior } from "../shared/settings.ts";
 import { canPreferForkFromSnapshot, resolveSubagentLaunchContext } from "../shared/fork-context.ts";
 import { loadConfig } from "../extension/config.ts";
@@ -122,7 +122,7 @@ export interface SubagentLaunchContractTools {
 	explicitAllowlist: boolean;
 	requiredChildTools: string[];
 	internalTools: string[];
-	mcp: ResolvedMcpDirectToolSelection[];
+	mcp: McpBuiltinToolSelection[];
 	effectiveMcpTools: string[];
 	toolExtensionPaths: string[];
 	runtimeExtensions: string[];

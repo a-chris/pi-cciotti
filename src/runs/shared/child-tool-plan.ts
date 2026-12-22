@@ -9,11 +9,13 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
-	formatUnresolvedMcpDirectToolSelectors,
-	resolveMcpDirectToolResolution,
-	type McpRuntimeSnapshotHost,
-	type ResolvedMcpDirectToolSelection,
-} from "./mcp-direct-tool-allowlist.ts";
+	formatUnresolvedMcpBuiltinSelectors,
+	mcpDiscoveryToolsForSelections,
+	resolveMcpBuiltinToolSelectors,
+	toolPatternRegExp,
+	type McpBuiltinToolSelection,
+	type McpDiscoveryTool,
+} from "./mcp-builtin-tools.ts";
 import {
 	TEMP_ROOT_DIR,
 	type JsonSchemaObject,
@@ -56,6 +58,17 @@ const FAST_MODE_ALLOWED_MODELS = new Set([
 const OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH = 64;
 const PI_BUILTIN_TOOL_NAMES = new Set(["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"]);
 const REPOSITORY_INSPECTION_TOOLS = new Set(["read", "grep", "find", "ls", "bash", "powershell"]);
+/**
+ * Pi core only filters MCP tools when the allowlist is empty or names an `mcp__`
+ * entry; an explicit allowlist without one leaves every MCP tool reachable
+ * through codemode and tool search, including the shared resource tools.
+ */
+const MCP_SESSION_TOOL_EXCLUSIONS = [
+	"mcp__*",
+	"list_mcp_resources",
+	"list_mcp_resource_templates",
+	"read_mcp_resource",
+] as const;
 const REVIEW_OR_SCOUT_AGENT_PATTERN = /\b(?:reviewer|scout)\b/i;
 
 export function isReviewOrScoutLaneAgent(agentName: string | undefined): boolean {
@@ -66,8 +79,15 @@ export function missingPermittedRepositoryInspectionTools(
 	unavailableHostBuiltins: readonly string[],
 	excludeTools: readonly string[] = [],
 ): string[] {
-	const excluded = new Set(excludeTools);
-	return unavailableHostBuiltins.filter((tool) => REPOSITORY_INSPECTION_TOOLS.has(tool) && !excluded.has(tool));
+	const excluded = toolNameMatcher(excludeTools);
+	return unavailableHostBuiltins.filter((tool) => REPOSITORY_INSPECTION_TOOLS.has(tool) && !excluded(tool));
+}
+
+/** Pi core's excludeTools matching: exact names plus `*` patterns (`createToolNameMatcher`). */
+function toolNameMatcher(entries: readonly string[]): (name: string) => boolean {
+	const exact = new Set(entries.filter((entry) => !entry.includes("*")));
+	const patterns = entries.filter((entry) => entry.includes("*")).map(toolPatternRegExp);
+	return (name) => exact.has(name) || patterns.some((pattern) => pattern.test(name));
 }
 
 export function formatReviewLaneToolContractFailure(input: {
@@ -156,7 +176,8 @@ export interface ResolvePiLaunchToolPlanInput {
 	inheritedCapabilityCeiling?: ResolvedSubagentCapabilityCeiling;
 	agentName?: string;
 	permissionRules?: PermissionRules;
-	runtimeSnapshotHost?: McpRuntimeSnapshotHost;
+	/** Agent dir holding Pi's builtin `mcp.json` and `trust.json`; defaults to `getAgentDir()`. */
+	mcpAgentDir?: string;
 	/**
 	 * When provided, child tool plans intersect known Pi core tool slots with
 	 * this set. Core tools the agent declares but the host does not provide are
@@ -175,9 +196,11 @@ export interface PiLaunchToolPlan {
 	declaredBuiltinTools: string[];
 	excludeTools: string[];
 	toolExtensionPaths: string[];
-	resolvedMcpSelections: ResolvedMcpDirectToolSelection[];
-	effectiveMcpSelections: ResolvedMcpDirectToolSelection[];
+	resolvedMcpSelections: McpBuiltinToolSelection[];
+	effectiveMcpSelections: McpBuiltinToolSelection[];
 	effectiveMcpTools: string[];
+	/** Pi discovery tools (`codemode`, `tool_search`) the effective MCP selections need to be reachable. */
+	mcpDiscoveryTools: McpDiscoveryTool[];
 	explicitToolAllowlist: boolean;
 	internalTools: string[];
 	effectiveToolAllowlist: string[];
@@ -211,17 +234,6 @@ function boundedExtensionIdentifiers(values: string[]): {
 
 function hasPermissionRules(rules: PermissionRules | undefined): boolean {
 	return rules !== undefined && Object.keys(rules).length > 0;
-}
-
-/**
- * Children are pi sessions inside the parent or the runner process; a spawned
- * `pi` received extra MCP server definitions as a CLI argument, but a session
- * has no such input. Selecting a server that exists only in pi-mcp-adapter's
- * runtime snapshot therefore cannot work and fails the launch.
- */
-export function formatRuntimeSnapshotMcpServersError(agentName: string | undefined, serverNames: readonly string[]): string {
-	const subject = agentName ? `Agent '${agentName}'` : "Subagent";
-	return `${subject} selects MCP tools from servers that exist only in pi-mcp-adapter's runtime snapshot (${serverNames.join(", ")}). MCP servers from the runtime snapshot cannot be provided to in-process children; MCP tools must come from an ambient adapter extension in a background child (\`async: true\`), so add the server to the adapter's configuration file instead.`;
 }
 
 export function projectLaunchResolvedChildExtensions(
@@ -347,6 +359,8 @@ export function resolvePiLaunchToolPlan(
 	if (requiredExtensions.length > 0 && capabilityCeiling?.denyExtensions) {
 		throw new Error(`Capability ceiling from ${capabilityCeiling.sources.join(", ") || "unknown source"} denies extensions but this host requires: ${requiredExtensions.map(({ id }) => id).join(", ")}.`);
 	}
+	// Capability ceiling `allowedTools` entries are validated literal names (no `*` patterns),
+	// so exact membership is the ceiling's semantics; only Pi's excludeTools compiles patterns.
 	const allowedToolSet =
 		capabilityCeiling?.allowedTools === undefined
 			? undefined
@@ -389,9 +403,12 @@ export function resolvePiLaunchToolPlan(
 	const unavailableHostBuiltins = hostAvailableSet
 		? ceilingFilteredBuiltinTools.filter((tool) => PI_BUILTIN_TOOL_NAMES.has(tool) && !hostAvailableSet.has(tool))
 		: [];
-	const excludeTools = [...new Set((input.excludeTools ?? []).map((tool) => tool.trim()).filter(Boolean))];
-	const excludedToolSet = new Set(excludeTools);
-	const effectiveDeclaredBuiltinTools = declaredBuiltinTools.filter((tool) => !excludedToolSet.has(tool));
+	const declaredExcludeTools = [...new Set((input.excludeTools ?? []).map((tool) => tool.trim()).filter(Boolean))];
+	const declaredExcludeSet = new Set(declaredExcludeTools);
+	// Pi compiles excludeTools entries as exact names or `*` patterns, so every exclusion
+	// check below matches the same way.
+	const isExcludedTool = toolNameMatcher(declaredExcludeTools);
+	const effectiveDeclaredBuiltinTools = declaredBuiltinTools.filter((tool) => !isExcludedTool(tool));
 	if (effectiveDeclaredBuiltinTools.includes("subagent")) {
 		throw new Error("Agent tools include 'subagent', which was removed: children cannot launch subagents. Remove 'subagent' from this agent's tools.");
 	}
@@ -403,43 +420,63 @@ export function resolvePiLaunchToolPlan(
 					(tool.includes("/") || tool.endsWith(".ts") || tool.endsWith(".js")),
 			);
 	const mcpResolution = capabilityCeiling?.denyExtensions
-		? { selections: [], unresolvedSelectors: [] }
-		: resolveMcpDirectToolResolution(input.mcpDirectTools, input.cwd, input.runtimeSnapshotHost);
-	if (mcpResolution.runtimeServerNames?.length) {
-		throw new Error(formatRuntimeSnapshotMcpServersError(input.agentName, mcpResolution.runtimeServerNames));
-	}
-	if (mcpResolution.unresolvedSelectors.length > 0) {
-		throw new Error(formatUnresolvedMcpDirectToolSelectors(mcpResolution.unresolvedSelectors));
+		? { selections: [], unresolved: [], discoveryTools: [] }
+		: resolveMcpBuiltinToolSelectors(input.mcpDirectTools, {
+				cwd: input.cwd ?? process.cwd(),
+				agentDir: input.mcpAgentDir,
+			});
+	if (mcpResolution.unresolved.length > 0) {
+		throw new Error(formatUnresolvedMcpBuiltinSelectors(input.agentName, mcpResolution.unresolved));
 	}
 	const resolvedMcpSelections = mcpResolution.selections;
-	const resolvedMcpNames = new Set(resolvedMcpSelections.map((selection) => selection.name));
-	const legacyMcpNameCounts = countLegacyUnderscoreMcpToolNames(resolvedMcpSelections);
-	const effectiveMcpSelections = resolvedMcpSelections.filter(
-		(selection) =>
-			!allowedToolSet ||
-			allowedToolSet.has(selection.name) ||
-			isLegacyUnderscoreMcpToolAllowed(selection, allowedToolSet, resolvedMcpNames, legacyMcpNameCounts),
-	).filter((selection) => !excludedToolSet.has(selection.name));
+	const effectiveMcpSelections = resolvedMcpSelections
+		.filter((selection) => !allowedToolSet || allowedToolSet.has(selection.entry))
+		.filter((selection) => !isExcludedTool(selection.entry));
 	const effectiveMcpTools = effectiveMcpSelections.map(
-		(selection) => selection.name,
+		(selection) => selection.entry,
 	);
+	const mcpDiscoveryTools = mcpDiscoveryToolsForSelections(effectiveMcpSelections);
+	const excludedDiscoveryTools = mcpDiscoveryTools.filter((tool) => isExcludedTool(tool));
+	if (excludedDiscoveryTools.length > 0) {
+		const subject = input.agentName ? `Agent '${input.agentName}'` : "Subagent";
+		const tools = excludedDiscoveryTools.map((tool) => `'${tool}'`).join(" and ");
+		throw new Error(
+			`${subject} selects MCP tools [${effectiveMcpTools.join(", ")}] that Pi only reaches through ${tools}, which excludeTools removes. `
+				+ `Pi's MCP exposure model has no other path to tools exposed as codemode or deferred: remove ${tools} from excludeTools, or set the server's exposure to direct in Pi's MCP config.`,
+		);
+	}
 	const explicitToolAllowlist =
 		input.tools !== undefined ||
 		(input.mcpDirectTools?.length ?? 0) > 0 ||
 		allowedToolSet !== undefined;
-	const internalTools = (input.structuredOutput ? ["structured_output"] : []).filter((tool) => !excludedToolSet.has(tool));
+	const internalTools = (input.structuredOutput ? ["structured_output"] : []).filter((tool) => !isExcludedTool(tool));
+	// `mcpDiscoveryTools` are reachability mechanics like `internalTools`: Pi's
+	// registry filter keeps them to the same allowlisted tools, so they are added
+	// regardless of a capability ceiling's `allowedTools`.
 	const effectiveToolAllowlist = [
 		...new Set([
 			...effectiveDeclaredBuiltinTools,
 			...effectiveMcpTools,
 			...internalTools,
+			...mcpDiscoveryTools,
 		]),
+	];
+	// An explicit allowlist that names no `mcp__` entry leaves Pi's MCP filter off,
+	// so every MCP tool of every configured server would stay reachable through
+	// codemode and tool search. Exclude them explicitly.
+	const excludeTools = [
+		...declaredExcludeTools,
+		...(explicitToolAllowlist && !effectiveToolAllowlist.some((tool) => tool.startsWith("mcp__"))
+			? MCP_SESSION_TOOL_EXCLUSIONS.filter((tool) => !declaredExcludeSet.has(tool))
+			: []),
 	];
 	const requiredChildTools = explicitToolAllowlist
 		? [
 				...new Set([
 					...(input.tools !== undefined ? effectiveDeclaredBuiltinTools : []),
-					...(input.mcpDirectTools?.length ? effectiveMcpTools : []),
+					// Whole-server patterns stay required: the child diagnostic matches a pattern
+					// against registered tools or a pending namespace, and fails when nothing matches.
+					...effectiveMcpTools,
 					...internalTools,
 				]),
 			]
@@ -492,12 +529,12 @@ export function resolvePiLaunchToolPlan(
 			? [
 					...new Set([
 						...requestedBuiltinTools,
-						...resolvedMcpSelections.map((selection) => selection.name),
+						...resolvedMcpSelections.map((selection) => selection.entry),
 					]),
 				]
 			: undefined;
 	const missingPermittedRepositoryTools = input.tools !== undefined
-		? missingPermittedRepositoryInspectionTools(unavailableHostBuiltins, excludeTools)
+		? missingPermittedRepositoryInspectionTools(unavailableHostBuiltins, declaredExcludeTools)
 		: [];
 	if (missingPermittedRepositoryTools.length > 0 && isReviewOrScoutLaneAgent(input.agentName)) {
 		throw new Error(formatReviewLaneToolContractFailure({
@@ -506,7 +543,7 @@ export function resolvePiLaunchToolPlan(
 			requestedTools: requestedToolNames,
 			effectiveTools: effectiveToolAllowlist,
 			ceilingSources: capabilityCeiling?.sources,
-			excludeTools,
+			excludeTools: declaredExcludeTools,
 		}));
 	}
 	// Host pruning also happens without a ceiling (and therefore without an
@@ -518,7 +555,7 @@ export function resolvePiLaunchToolPlan(
 			`${subject}: host runtime tool availability omitted [${unavailableHostBuiltins.join(", ")}]. `
 				+ `Requested tool names: ${requestedToolNames ? `[${requestedToolNames.join(", ")}]` : "not explicitly specified"}; effective tool allowlist: [${effectiveToolAllowlist.join(", ")}]. `
 				+ (capabilityCeiling ? `Active capability ceiling sources: [${capabilityCeiling.sources.join(", ") || "unknown source"}]. ` : "")
-				+ (excludeTools.length > 0 ? `Explicit excludeTools: [${excludeTools.join(", ")}]. ` : "")
+				+ (declaredExcludeTools.length > 0 ? `Explicit excludeTools: [${declaredExcludeTools.join(", ")}]. ` : "")
 				+ "This is a non-fatal tool-plan diagnostic, not verification of the child's runtime tool menu.",
 		);
 	}
@@ -571,6 +608,7 @@ export function resolvePiLaunchToolPlan(
 		resolvedMcpSelections,
 		effectiveMcpSelections,
 		effectiveMcpTools,
+		mcpDiscoveryTools,
 		explicitToolAllowlist,
 		internalTools,
 		effectiveToolAllowlist,
@@ -586,32 +624,3 @@ export function resolvePiLaunchToolPlan(
 	};
 }
 
-// Capability ceilings persisted before #1685 may still name hyphenated MCP server prefixes with underscores.
-function countLegacyUnderscoreMcpToolNames(selections: readonly ResolvedMcpDirectToolSelection[]): Map<string, number> {
-	const counts = new Map<string, number>();
-	for (const selection of selections) {
-		const legacyName = legacyUnderscoreMcpToolName(selection);
-		if (legacyName !== selection.name) counts.set(legacyName, (counts.get(legacyName) ?? 0) + 1);
-	}
-	return counts;
-}
-
-function isLegacyUnderscoreMcpToolAllowed(
-	selection: ResolvedMcpDirectToolSelection,
-	allowedToolSet: ReadonlySet<string>,
-	resolvedMcpNames: ReadonlySet<string>,
-	legacyMcpNameCounts: ReadonlyMap<string, number>,
-): boolean {
-	const legacyName = legacyUnderscoreMcpToolName(selection);
-	return legacyMcpNameCounts.get(legacyName) === 1 && !resolvedMcpNames.has(legacyName) && allowedToolSet.has(legacyName);
-}
-
-function legacyUnderscoreMcpToolName(selection: ResolvedMcpDirectToolSelection): string {
-	const slash = selection.selector.indexOf("/");
-	if (slash < 1) return selection.name;
-	const toolName = selection.selector.slice(slash + 1);
-	const suffix = `_${toolName}`;
-	if (!selection.name.endsWith(suffix)) return selection.name;
-	const prefix = selection.name.slice(0, -suffix.length);
-	return `${prefix.replace(/-/g, "_")}${suffix}`;
-}

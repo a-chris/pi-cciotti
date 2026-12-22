@@ -140,6 +140,34 @@ describe("child launch MCP session emission", () => {
 		}
 	});
 
+	it("emits a raw mcp__* allowlist without MCP exclusions", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-launch-mcp-raw-"));
+		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = path.join(root, "agent");
+		try {
+			const launch = buildInProcessChildLaunch({
+				host: "runner",
+				cwd: root,
+				childAgentName: "worker",
+				childIndex: 0,
+				sessionEnabled: false,
+				inheritProjectContext: false,
+				inheritGlobalContext: false,
+				inheritSkills: false,
+				tools: ["read", "codemode", "tool_search", "mcp__*"],
+			});
+			assert.deepEqual(launch.session.tools, ["read", "codemode", "tool_search", "mcp__*"]);
+			assert.equal(launch.session.excludeTools, undefined);
+			assert.deepEqual(launch.config.requiredTools, ["read", "codemode", "tool_search", "mcp__*"]);
+			assert.equal("mcpDirectTools" in launch.config, false);
+			assert.equal("MCP_DIRECT_TOOLS" in (launch.session.processEnv ?? {}), false);
+		} finally {
+			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("emits the translated MCP entry without exclusions when a selector is declared", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-launch-mcp-"));
 		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;

@@ -191,7 +191,7 @@ describe("MCP builtin rules against an installed Pi package", () => {
 		const root = installedPiRootOrSkip(t);
 		if (!root) return;
 		const core = await importCoreModules(root);
-		const patterns = ["code*", "mcp__notion__*", "read", "mcp__server__search_?", "a.b*", "[x]*"];
+		const patterns = ["code*", "mcp__notion__*", "mcp__*", "read", "mcp__server__search_?", "a.b*", "[x]*"];
 		const names = [
 			"codemode",
 			"mcp__notion__search",
@@ -210,6 +210,17 @@ describe("MCP builtin rules against an installed Pi package", () => {
 			for (const name of names) {
 				assert.equal(ours.test(name), coreMatcher(name), `pattern ${pattern} against ${name}`);
 			}
+		}
+
+		// The raw wildcard matches every server tool name and none of the shared resource tools.
+		const wildcardMatcher = core.servers.createToolNameMatcher(["mcp__*"]);
+		for (const name of ["mcp__a__x", "mcp__b__y", "mcp__plain"]) {
+			assert.equal(wildcardMatcher(name), true, `Pi wildcard matches ${name}`);
+			assert.equal(toolPatternRegExp("mcp__*").test(name), true);
+		}
+		for (const name of ["read", "mcp_plain", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"]) {
+			assert.equal(wildcardMatcher(name), false, `Pi wildcard excludes ${name}`);
+			assert.equal(toolPatternRegExp("mcp__*").test(name), false);
 		}
 
 		const fixture = createMcpFixture();

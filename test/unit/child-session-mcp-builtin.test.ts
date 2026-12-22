@@ -44,6 +44,7 @@ describe("child extension seam for Pi's builtin mcp extensions", () => {
 		assert.equal(childRequestsMcpTools([]), false);
 		assert.equal(childRequestsMcpTools(["read", "bash"]), false);
 		assert.equal(childRequestsMcpTools(["read", "mcp__notion__*"]), true);
+		assert.equal(childRequestsMcpTools(["read", "mcp__*"]), true);
 		assert.equal(childRequestsMcpTools(["mcp__github__search_repositories"]), true);
 	});
 
@@ -105,6 +106,30 @@ describe("child extension seam for Pi's builtin mcp extensions", () => {
 		const direct = resolveChildExtensionSeam(childLaunch({ tools: ["read", "mcp__notion__*"] }), pi);
 		assert.deepEqual(direct.additionalExtensionPaths, ["builtin:mcp"]);
 		assert.deepEqual(created, ["mcp"]);
+	});
+
+	it("loads the mcp and discovery builtins for a raw mcp__* allowlist entry", () => {
+		const factories = {
+			mcp: (() => {}) as ExtensionFactory,
+			codemode: (() => {}) as ExtensionFactory,
+			toolSearch: (() => {}) as ExtensionFactory,
+		};
+		const pi = piWithBuiltins({
+			createMcpExtension: () => factories.mcp,
+			createCodemodeExtension: () => factories.codemode,
+			createToolSearchExtension: () => factories.toolSearch,
+		});
+		const seam = resolveChildExtensionSeam(
+			childLaunch({ tools: ["read", "codemode", "tool_search", "mcp__*"] }),
+			pi,
+		);
+		assert.deepEqual(seam.additionalExtensionPaths, ["builtin:mcp", "builtin:codemode", "builtin:tool-search"]);
+		assert.deepEqual(seam.builtinExtensionPaths, ["builtin:mcp", "builtin:codemode", "builtin:tool-search"]);
+		assert.deepEqual(seam.extensionFactories, [
+			{ name: "mcp", factory: factories.mcp, builtin: true, replaceable: true },
+			{ name: "codemode", factory: factories.codemode, builtin: true, replaceable: true },
+			{ name: "tool-search", factory: factories.toolSearch, builtin: true, replaceable: true },
+		]);
 	});
 
 	it("keeps launch hooks and extension paths, and never duplicates builtin paths", () => {
@@ -243,6 +268,25 @@ describe("default factory loads builtin mcp extensions only for MCP children", (
 		// The discovery tool is in the child allowlist: Pi only registers an extension
 		// tool when the allowlist names it while MCP tools are filtered.
 		assert.deepEqual(sessionOptions[0]!.tools, ["read", "mcp__notion__*", "codemode"]);
+	});
+
+	it("loads mcp plus both discovery builtins and keeps the raw mcp__* allowlist", async () => {
+		const loaderOptions: CapturedLoaderOptions[] = [];
+		const sessionOptions: Array<Record<string, unknown>> = [];
+		const pi = createCapturingPi({
+			createMcpExtension: () => () => {},
+			createCodemodeExtension: () => () => {},
+			createToolSearchExtension: () => () => {},
+			loaderOptions,
+			sessionOptions,
+		});
+		const tools = ["read", "codemode", "tool_search", "mcp__*"];
+		const child = await createDefaultChildSessionFactory({ loadPiCodingAgent: async () => pi }).create(childLaunch({ tools }));
+		await child.dispose();
+
+		assert.deepEqual(loaderOptions[0]!.additionalExtensionPaths, ["builtin:mcp", "builtin:codemode", "builtin:tool-search"]);
+		assert.deepEqual(sessionOptions[0]!.tools, tools);
+		assert.equal("excludeTools" in sessionOptions[0]!, false);
 	});
 
 	it("loads tool-search for a deferred-exposure MCP child instead of codemode", async () => {
@@ -505,6 +549,15 @@ describe("builtin extensions against an installed Pi package", () => {
 			const loaded = await load(withBuiltins);
 			assert.deepEqual(loaded.errors, []);
 			assert.deepEqual(loaded.extensions.map(({ path: extensionPath }) => extensionPath), [
+				"builtin:mcp",
+				"builtin:codemode",
+				"builtin:tool-search",
+			]);
+
+			const rawWildcard = resolveChildExtensionSeam(childLaunch({ tools: ["read", "codemode", "tool_search", "mcp__*"] }), pi);
+			const loadedRawWildcard = await load(rawWildcard);
+			assert.deepEqual(loadedRawWildcard.errors, []);
+			assert.deepEqual(loadedRawWildcard.extensions.map(({ path: extensionPath }) => extensionPath), [
 				"builtin:mcp",
 				"builtin:codemode",
 				"builtin:tool-search",

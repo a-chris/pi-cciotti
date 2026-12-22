@@ -782,6 +782,65 @@ describe("subagent prompt runtime", () => {
 
 
 
+	it("satisfies a raw mcp__* required pattern from any registered MCP tool or pending namespace", () => {
+		{
+			const diagnostics: Array<ChildToolDiagnostic | undefined> = [];
+			const handlers = new Map<string, (payload?: unknown) => unknown>();
+			let tools: Array<{ name: string; exposure?: string }> = [
+				{ name: "read", exposure: "default" },
+				{ name: "mcp__alpha__one", exposure: "codemode" },
+			];
+			let pendingNamespaces = [{ namespace: { name: "mcp__beta" } }];
+
+			registerSubagentPromptRuntime({
+				on(event: string, handler: (payload?: unknown) => unknown) {
+					handlers.set(event, handler);
+				},
+				getAllTools: () => tools,
+				getPendingNamespaces: () => pendingNamespaces,
+				registerTool() {},
+			} as {
+				on(event: string, handler: (payload?: unknown) => unknown): void;
+				getAllTools(): Array<{ name: string; exposure?: string }>;
+				getPendingNamespaces(): Array<{ namespace: { name: string } }>;
+				registerTool(): void;
+			}, childConfig({
+				agent: "worker",
+				requiredTools: ["read", "mcp__*"],
+				toolDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+			}));
+
+			handlers.get("agent_start")?.({});
+			assert.deepEqual(diagnostics, [undefined]);
+
+			// Any one registered MCP tool satisfies the wildcard even without pending namespaces.
+			diagnostics.length = 0;
+			pendingNamespaces = [];
+			handlers.get("agent_start")?.({});
+			assert.deepEqual(diagnostics, [undefined]);
+
+			// Only a pending MCP namespace satisfies it before tools are registered.
+			diagnostics.length = 0;
+			tools = [{ name: "read", exposure: "default" }];
+			pendingNamespaces = [{ namespace: { name: "mcp__beta" } }];
+			handlers.get("agent_start")?.({});
+			assert.deepEqual(diagnostics, [undefined]);
+
+			// With neither, the wildcard fails closed.
+			diagnostics.length = 0;
+			pendingNamespaces = [];
+			assert.throws(() => handlers.get("agent_start")?.({}), /requested unavailable child tools: mcp__\*/);
+			assert.deepEqual(diagnostics[0], {
+				agent: "worker",
+				required: ["read", "mcp__*"],
+				available: ["read"],
+				missing: ["mcp__*"],
+			});
+		}
+	});
+
+
+
 	it("treats hidden registered tools as unavailable for required tool diagnostics", () => {
 		{
 			const diagnostics: Array<ChildToolDiagnostic | undefined> = [];

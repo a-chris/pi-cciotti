@@ -205,6 +205,30 @@ describe("child tool plan MCP builtin selections", () => {
 		}
 	});
 
+	it("passes a raw mcp__* allowlist pattern through without MCP exclusions", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-plan-mcp-raw-pattern-"));
+		const agentDir = path.join(root, "agent");
+		const projectDir = path.join(root, "project");
+		try {
+			writeAgentMcpServers(agentDir, { notion: { command: "notion-mcp" }, github: { command: "github-mcp" } });
+			const raw = resolvePiLaunchToolPlan({
+				tools: ["read", "codemode", "tool_search", "mcp__*"],
+				cwd: projectDir,
+				agentName: "browser",
+				mcpAgentDir: agentDir,
+			});
+			assert.deepEqual(raw.effectiveToolAllowlist, ["read", "codemode", "tool_search", "mcp__*"]);
+			assert.deepEqual(raw.requiredChildTools, ["read", "codemode", "tool_search", "mcp__*"]);
+			assert.deepEqual(raw.effectiveMcpSelections, []);
+			assert.deepEqual(raw.effectiveMcpTools, []);
+			assert.deepEqual(raw.mcpDiscoveryTools, []);
+			// The raw mcp__ entry is the MCP allowlist filter: the no-MCP closure must not run.
+			assert.deepEqual(raw.excludeTools, []);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("fails closed when Pi's builtin mcp extension does not provide the selected server", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cciotti-plan-mcp-missing-"));
 		const agentDir = path.join(root, "agent");

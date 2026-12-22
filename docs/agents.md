@@ -224,7 +224,7 @@ Field notes:
 | `package` | Optional package identifier. A file with `name: scout` and `package: code-analysis` registers as `code-analysis.scout`; serialization keeps `name` and `package` separate. |
 | `advertise` | Include this agent's name and description in the parent system prompt when the `subagent` tool is active. Defaults to `true`; set `advertise: false` to keep an agent out of the prompt while leaving it fully launchable by name or through `subagent_control({ action: "list" })`. |
 | `aliases` | Optional comma-separated or block-list names that resolve to this agent for selection and explicit `agent` and task inputs. Runtime status, persistence, and config still use the canonical `name`. Exact canonical names take precedence over aliases, and alias collisions between distinct canonical agents fail as ambiguous. |
-| `tools` | Strict child tool allowlist. Named extension tools must also have their provider loaded. `mcp:` entries select tools of a server configured in Pi's builtin `mcp` extension: `mcp:server` allows every tool of that server, `mcp:server/tool` one exact tool. `subagent` is not a valid entry: children cannot launch subagents. |
+| `tools` | Strict child tool allowlist. Named extension tools must also have their provider loaded. `mcp:` entries select tools of a server configured in Pi's builtin `mcp` extension: `mcp:server` allows every tool of that server, `mcp:server/tool` one exact tool. Pi's wildcard allowlist entries such as `mcp__*` pass through unchanged as raw patterns; see [MCP tools](#mcp-tools). `subagent` is not a valid entry: children cannot launch subagents. |
 | `excludeTools` | Optional child tool deny-list applied after normal tool resolution. Entries are exact names or `*` patterns, matched the way Pi matches them. With an explicit `tools` allowlist, matching names are removed; when `tools` is omitted, the names are excluded from the child session's default tool set. Unknown names are ignored by Pi without making the agent definition invalid. |
 | `extensions` | Omitted means a background child loads the parent's ambient extensions; empty means no ambient extensions; list values load exactly those extensions. Foreground children never load ambient extensions, so for them only listed values apply. |
 | `subagentOnlyExtensions` | Extension paths loaded only in this agent's child sessions. Tools registered there are unavailable to the main agent unless also installed through normal Pi extension configuration. |
@@ -314,6 +314,7 @@ Ambient extensions depend on where the child runs. Local foreground children are
 More rules:
 
 - `mcp:` entries are split out as Pi's builtin MCP tool names (see MCP tools below) without granting normal builtins unless those builtins are also listed.
+- Raw Pi allowlist entries such as `mcp__*` pass through unchanged and load the builtin `mcp` extension (see MCP tools below).
 - The discovery tools the selected MCP exposures need (`codemode`, `tool_search`) are added to the child allowlist, with the matching builtin loaded; naming one directly in `tools` does the same.
 - Path-like `tools` entries, such as extension paths or `.ts`/`.js` files, are treated as tool-extension paths rather than tool names.
 - Internal runtime tools such as `structured_output` are added to an explicit allowlist only when their contract is active.
@@ -356,9 +357,31 @@ Exposure decides reachability. A `direct` tool is declared to the model natively
 
 The server is validated fail-closed before launch against Pi's own config: `~/.pi/agent/mcp.json` and, for a trusted project, `<cwd>/.pi/mcp.json` (the child's working directory, as core reads it). A project entry replaces the same-name global entry, may only set `enabled`, `exposure`, and `toolExposure` unless it carries `command`/`url`/`type`, and may not use `auth`; a namespace clash drops the later server. The check covers presence, `enabled`, transport shape (`command`, or an http(s) `url`, never `sse`), `exposure`/`toolExposure`, those project rules, and the namespace clash; other field validation stays with Pi and surfaces as missing tools at child start. A selector naming an undefined or `enabled: false` server, or a `hidden` exposure, fails with an error naming `pi mcp add`. Session-only trust decisions do not extend to child sessions: children resolve trust from the persisted `~/.pi/agent/trust.json` and global `defaultProjectTrust`, so a project trusted only for the current session has its `.pi` resources skipped in children (including a project-only `.pi/mcp.json`) until it is trusted in `~/.pi/agent/trust.json` or global settings set `defaultProjectTrust: "always"`. The child's `SettingsManager` gets the resolver's same trust decision, so its `mcp` extension ignores an untrusted `<cwd>/.pi/mcp.json`.
 
-Tool names are matched only when the child starts: Pi waits for servers before the first prompt only for `direct` tools, so under `codemode` exposure an exact name can be reported missing while the server connects, while a whole-server pattern is satisfied while its server's namespace is pending. Under the strict allowlist a missing `mcp__<server>__<tool>` name fails the launch with a diagnostic naming the missing tool, the sanitized-name risk (another tool on that server sanitizes to the same name, so Pi hashes both, or the name is over-long), and the `mcp:server` alternative; a `mcp:server` pattern fails only when no registered tool matches it and no namespace is pending. `mcp:server` is the robust form.
+Tool names are matched only when the child starts: Pi waits for servers before the first prompt only for `direct` tools, so under `codemode` exposure an exact name can be reported missing while the server connects, while a whole-server pattern is satisfied while its server's namespace is pending. Under the strict allowlist a missing `mcp__<server>__<tool>` name fails the launch with a diagnostic naming the missing tool, the sanitized-name risk (another tool on that server sanitizes to the same name, so Pi hashes both, or the name is over-long), and the `mcp:server` alternative; a `mcp:server` pattern fails only when no registered tool matches it and no namespace is pending. `mcp:server` is the robust form. A hidden tool stays registered in Pi but is excluded from this check, so it cannot satisfy a required name.
 
-Subagents only receive MCP tools when `mcp:` entries are listed in their frontmatter. Restricted children do not get Pi's shared MCP resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`): no `mcp:` selector can name them. An explicit `tools` allowlist that names no `mcp:` entry excludes `mcp__*` and those three resource tools, because Pi leaves every MCP tool reachable through codemode and tool search whenever an allowlist carries no `mcp__` entry.
+Subagents receive MCP tools only when the `tools` allowlist names an `mcp__` entry: an `mcp:` selector or a raw pattern such as `mcp__*`. Restricted children do not get Pi's shared MCP resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`): no selector can name them, and `mcp__*` does not match them. An explicit `tools` allowlist that names no `mcp__` entry excludes `mcp__*` and those three resource tools, because Pi leaves every MCP tool reachable through codemode and tool search whenever an allowlist carries no `mcp__` entry. A raw `mcp__*` counts as an `mcp__` entry, so the exclusions are not added.
+
+There is no `mcp:*` selector for every configured server. To cover all servers, either list each one (`mcp:notion, mcp:github, ...`) or use the raw pattern. The raw pattern is the native allowlist entry `mcp__*`, which Pi matches against every tool of every enabled server. Pi's MCP filter turns on for any `mcp__` entry, so only matching MCP tools are registered. Discovery tools need to be listed beside it, because `codemode` (the default exposure) and `deferred` tools are reachable only through them:
+
+```yaml
+tools:
+  - read
+  - grep
+  - find
+  - ls
+  - bash
+  - codemode
+  - tool_search
+  - mcp__*
+```
+
+`codemode` and `tool_search` reach only the filtered set, so loading them does not widen access. Servers with `direct` exposure need neither; drop them when nothing needs them, since each is a model-facing tool the child carries. `tools` stays a strict allowlist: regular builtins such as `edit` and `write` are not in the example and must be listed to be available. With no `tools` field the child gets no MCP tools.
+
+A raw pattern skips the launch-time config validation that `mcp:` selectors get. An undefined, disabled, or hidden server is not caught before launch. When nothing usable exists, or the pattern matches nothing and no namespace is pending, the child fails at start with the generic unavailable-tools diagnostic instead of the `pi mcp add` error.
+
+Pi's shared MCP resource tools are not covered by `mcp__*`. Listing them explicitly is fragile: they register only after a server with resources connects, so the child-start required-tool check can fail.
+
+An `excludeTools` entry that matches `mcp__*` removes all MCP access. For `mcp:` selections, excluding a discovery tool that the plan auto-added fails the launch, so keep those discovery tools permitted. With a raw `mcp__*` pattern, discovery tools are only the entries you list; excluding one drops it from the allowlist, and the tools of its exposure become unreachable, with no launch error. Capability ceilings accept literal names only and reject `*`, so a ceiling's `allowedTools` cannot list `mcp__*`.
 
 ## Skills
 

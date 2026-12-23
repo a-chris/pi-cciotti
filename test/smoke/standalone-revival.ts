@@ -6,6 +6,11 @@ import { inspectSessionLease } from "../../src/runs/shared/session-lease.js";
 
 type Run = { asyncId: string; asyncDir: string };
 
+function toolResultText(result: unknown): string {
+	const content = (result as { content?: Array<{ text?: unknown }> }).content;
+	return Array.isArray(content) ? content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("\n") : "";
+}
+
 export async function verifyRevival(
 	tool: Parameters<ExtensionAPI["registerTool"]>[0],
 	ctx: ExtensionContext,
@@ -44,10 +49,12 @@ export async function verifyRevival(
 	await waitForFile("/stage/lifecycle.jsonl", (text) => text.trim().split("\n").map((line) => JSON.parse(line)).some((event) => event.event === "request" && event.pid === lease.owner.pid));
 	const request = fs.readFileSync("/stage/lifecycle.jsonl", "utf8").trim().split("\n").map((line) => JSON.parse(line)).find((event) => event.event === "request" && event.pid === lease.owner.pid);
 	assert.ok(JSON.stringify(request.messages).includes("standalone child response verified SINGLE"), "revival must load the actual previous SDK conversation");
-	const refusal = await tool.execute(
+	const refusalResult = await tool.execute(
 		"REVIVAL_B", { action: "resume", id: source.asyncId, message: "REVIVAL_B" },
 		new AbortController().signal, undefined, ctx,
-	).then(() => assert.fail("a second revival must not acquire the owned session"), String);
+	);
+	assert.equal(refusalResult.isError, true, "a second revival must not acquire the owned session");
+	const refusal = toolResultText(refusalResult);
 	assert.ok(refusal.includes(`'${canonicalSessionFile}' is already owned by run '${winner.asyncId}'`), "a second revival must refuse the exact owned session and name its owner");
 	fs.writeFileSync("/stage/revival-competition.json", JSON.stringify({ winner, refusal, owner: { runId: lease.owner.runId, sourceRunId: lease.owner.sourceRunId, pid: lease.owner.pid } }, null, 2));
 	const contenders = fs.readdirSync(root).filter((name) => !before.has(name));

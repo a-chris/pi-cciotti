@@ -7,6 +7,11 @@ import registerSubagents from "../../index.js";
 import { requestAsyncInterrupt, requestAsyncSteer, requestAsyncStop } from "../../src/runs/background/control-channel.js";
 import { verifyRevival } from "./standalone-revival.ts";
 
+function toolResultText(result: unknown): string {
+	const content = (result as { content?: Array<{ text?: unknown }> }).content;
+	return Array.isArray(content) ? content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("\n") : "";
+}
+
 function waitForFile(file: string, predicate: (text: string) => boolean): Promise<void> {
 	return new Promise((resolve) => {
 		const check = () => {
@@ -47,8 +52,8 @@ export default function registerSmoke(pi: ExtensionAPI) {
 			const mode = process.env.PI_STANDALONE_SMOKE_MODE ?? "single";
 			assert.ok(["single", "workflow", "targeted-controls", "steer", "interrupt", "stop", "child-stop", "child-timeout", "run-timeout", "tool-timeout", "sdk-init-failure", "persistence-failure", "authorization-failure", "missing-bootstrap", "revival"].includes(mode), `unimplemented parent smoke mode: ${mode}`);
 			const expectedDeclaredTools = mode === "tool-timeout" ? ["bash"] : [];
-			// The default bridge adds upward coordination to nonempty menus, not explicit empty ones.
-			const expectedRuntimeTools = mode === "tool-timeout" ? ["bash", "bg_wait"] : [];
+			// Children get exactly their declared tool allowlist; no upward coordination tool is added.
+			const expectedRuntimeTools = expectedDeclaredTools;
 			const profile = parseFrontmatter(fs.readFileSync("/stage/work/.pi/agents/binary-smoke.md", "utf8"));
 			assert.deepEqual(parseFrontmatterList(profile.frontmatter.tools), expectedDeclaredTools);
 			const workflow = ["workflow", "targeted-controls", "child-timeout"].includes(mode);
@@ -68,17 +73,18 @@ export default function registerSmoke(pi: ExtensionAPI) {
 				: delegationTool.execute("standalone-smoke", { agent: "binary-smoke", task: "Return the scripted response.", async: true, output: false }, new AbortController().signal, undefined, ctx);
 			if (mode === "missing-bootstrap") {
 				assert.ok(fs.existsSync("/stage/withheld-binary-bootstrap.js"));
-				await assert.rejects(launching, /Background runner bootstrap not found/);
+				const rejected = await launching;
+				assert.equal(rejected.isError, true, JSON.stringify(rejected));
+				assert.match(toolResultText(rejected), /Background runner bootstrap not found/);
 				console.log("PASS standalone native async missing-bootstrap: missing asset rejected at the public launch boundary");
 				process.exit(0);
 			}
 			if (startupFailure) {
-				await assert.rejects(launching, (error: unknown) => {
-					assert.ok(error instanceof Error);
-					assert.match(error.message, new RegExp(`fixture ${mode} after real spawn`));
-					fs.writeFileSync("/stage/launch-error.json", JSON.stringify({ message: error.message }));
-					return true;
-				});
+				const rejected = await launching;
+				assert.equal(rejected.isError, true, JSON.stringify(rejected));
+				const message = toolResultText(rejected);
+				assert.match(message, new RegExp(`fixture ${mode} after real spawn`));
+				fs.writeFileSync("/stage/launch-error.json", JSON.stringify({ message }));
 				assert.ok(fs.existsSync("/stage/failure-injected.json"));
 				const injected = JSON.parse(fs.readFileSync("/stage/failure-injected.json", "utf8"));
 				assert.equal(injected.mode, mode);

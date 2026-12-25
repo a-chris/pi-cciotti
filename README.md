@@ -53,6 +53,8 @@ Or run `/perla <task>` to write `plan.md` and stop for your review.
 
 Pi decides whether to call `subagent`, which agent fits, and how to compose the work.
 
+Native launches require an explicit model for the selected agent. In a TUI session, if any runnable agent still lacks a model, onboarding opens automatically at session start; you can also run `/subagents-onboarding` to pick concrete models or `Inherit parent session model` (saved as `"inherit"`). Headless sessions never open a picker and report the setup error instead. See [Models](docs/models.md#setup-readiness-and-onboarding).
+
 ## How it works
 
 Pi is the parent session. A subagent is a focused child Pi session with its own prompt, tools, and model policy.

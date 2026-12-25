@@ -17,7 +17,9 @@ import { findModelInfo, getSupportedThinkingLevels, toModelInfo } from "../share
 import { SelectorComponent, type SelectorItem, type SelectorResult } from "./selector.ts";
 
 const ADMIN_MESSAGE_TYPE = "subagents-admin";
-const INHERIT_MODEL_CHOICE = "Default / inherit session model";
+const INHERIT_MODEL = "inherit";
+const INHERIT_MODEL_CHOICE = "Inherit parent session model";
+const CLEAR_MODEL_CHOICE = "Clear model setting";
 const INHERIT_THINKING_CHOICE = "Default / inherit session thinking";
 
 type ModelInfo = { provider: string; id: string };
@@ -62,7 +64,7 @@ function agentMatches(agent: AgentConfig, rawName: string): boolean {
 	return agent.name === name || frontmatterNameForConfig(agent) === name;
 }
 
-function sendAdminMessage(pi: ExtensionAPI, content: string): void {
+export function sendAdminMessage(pi: ExtensionAPI, content: string): void {
 	pi.sendMessage({
 		customType: ADMIN_MESSAGE_TYPE,
 		content,
@@ -74,7 +76,7 @@ function modelFullId(model: ModelInfo): string {
 	return `${model.provider}/${model.id}`;
 }
 
-async function liveAvailableModels(ctx: ExtensionContext) {
+export async function liveAvailableModels(ctx: ExtensionContext) {
 	try {
 		// Reload local configuration and cached catalogs without network discovery on picker open.
 		const result = await ctx.modelRegistry.refresh?.({ allowNetwork: false, signal: AbortSignal.timeout(5_000) });
@@ -120,7 +122,7 @@ type AgentSelection =
 	| { kind: "not-found"; agents: AgentConfig[]; requestedName?: string }
 	| { kind: "ambiguous"; requestedName: string; matches: AgentConfig[] };
 
-function savesThroughSettings(agent: AgentConfig, field: EditableOverrideField): boolean {
+export function savesThroughSettings(agent: AgentConfig, field: EditableOverrideField): boolean {
 	if (agent.source === "builtin") return true;
 	if (agent.source === "package") return true;
 	if (!agent.override) return false;
@@ -134,7 +136,7 @@ function savesThroughSettings(agent: AgentConfig, field: EditableOverrideField):
 	return agent[field] !== agent.override.base[field];
 }
 
-function isReadOnlyExtraAgent(agent: AgentConfig): boolean {
+export function isReadOnlyExtraAgent(agent: AgentConfig): boolean {
 	const configured = process.env[EXTRA_AGENT_DIRS_ENV];
 	if (!configured || agent.source !== "user") return false;
 	const filePath = path.resolve(agent.filePath);
@@ -145,7 +147,7 @@ function isReadOnlyExtraAgent(agent: AgentConfig): boolean {
 	});
 }
 
-function readOnlyAgentMessage(agent: AgentConfig, field: EditableOverrideField): string | undefined {
+export function readOnlyAgentMessage(agent: AgentConfig, field: EditableOverrideField): string | undefined {
 	if (agent.source === "runtime") {
 		return `Cannot update '${agent.name}' ${field} because that agent is runtime-registered by an extension; edit its source definition instead.`;
 	}
@@ -210,7 +212,7 @@ function metadataFor(agent: AgentConfig): string {
 	return lines.join("\n");
 }
 
-async function selectFromList(ctx: ExtensionContext, title: string, subtitle: string | undefined, items: SelectorItem[]): Promise<string | undefined> {
+export async function selectFromList(ctx: ExtensionContext, title: string, subtitle: string | undefined, items: SelectorItem[]): Promise<string | undefined> {
 	if (typeof ctx.ui.custom === "function") {
 		const result = await ctx.ui.custom<SelectorResult>(
 			(tui, theme, kb, done) => new SelectorComponent(tui, theme, kb, { title, subtitle, items, done }),
@@ -227,8 +229,12 @@ async function selectFromList(ctx: ExtensionContext, title: string, subtitle: st
 async function chooseModel(ctx: ExtensionContext, agent: AgentConfig): Promise<string | undefined | null> {
 	const models = await liveAvailableModels(ctx);
 	const current = agent.model ?? INHERIT_MODEL_CHOICE;
-	const items: SelectorItem[] = [{ value: INHERIT_MODEL_CHOICE, label: INHERIT_MODEL_CHOICE, current: !agent.model }];
-	if (agent.model && !models.some((model) => modelFullId(model) === agent.model)) {
+	const items: SelectorItem[] = [
+		// Picking inherit writes the literal so a completed setup choice cannot regress to implicit fallback.
+		{ value: INHERIT_MODEL, label: INHERIT_MODEL_CHOICE, current: agent.model === undefined || agent.model === INHERIT_MODEL },
+		{ value: CLEAR_MODEL_CHOICE, label: CLEAR_MODEL_CHOICE },
+	];
+	if (agent.model && agent.model !== INHERIT_MODEL && !models.some((model) => modelFullId(model) === agent.model)) {
 		items.push({ value: agent.model, label: agent.model, current: true });
 	}
 	for (const model of models) {
@@ -237,7 +243,7 @@ async function chooseModel(ctx: ExtensionContext, agent: AgentConfig): Promise<s
 	}
 	const choice = await selectFromList(ctx, `Select model for ${agent.name}`, current, items);
 	if (choice === undefined) return null;
-	return choice === INHERIT_MODEL_CHOICE ? undefined : choice;
+	return choice === CLEAR_MODEL_CHOICE ? undefined : choice;
 }
 
 async function chooseThinking(ctx: ExtensionContext, agent: AgentConfig): Promise<string | undefined | null> {
@@ -259,12 +265,13 @@ async function chooseThinking(ctx: ExtensionContext, agent: AgentConfig): Promis
 	return choice === INHERIT_THINKING_CHOICE ? undefined : choice;
 }
 
-async function chooseOverrideScope(ctx: ExtensionContext, agent: AgentConfig): Promise<"user" | "project" | undefined> {
+export async function chooseOverrideScope(ctx: ExtensionContext, agent: AgentConfig, defaultScope?: "user" | "project"): Promise<"user" | "project" | undefined> {
 	const d = discoverAgentsAll(ctx.cwd);
 	if (agent.override?.scope) {
 		return agent.source === "project" && agent.override.scope === "user" && d.projectSettingsPath ? "project" : agent.override.scope;
 	}
 	if (!d.projectSettingsPath || !ctx.hasUI) return "user";
+	if (defaultScope) return defaultScope;
 	const choice = await ctx.ui.select(`Save subagent override for ${agent.name}`, ["user", "project"]);
 	return choice === "user" || choice === "project" ? choice : undefined;
 }
@@ -301,14 +308,19 @@ function persistSettingsField(
 	};
 }
 
-async function saveAgentModel(ctx: ExtensionContext, agent: AgentConfig, selectedModel: string | undefined): Promise<string | null> {
+export async function saveAgentModel(
+	ctx: ExtensionContext,
+	agent: AgentConfig,
+	selectedModel: string | undefined,
+	options: { defaultScope?: "user" | "project" } = {},
+): Promise<string | null> {
 	if (savesThroughSettings(agent, "model")) {
-		const scope = await chooseOverrideScope(ctx, agent);
+		const scope = await chooseOverrideScope(ctx, agent, options.defaultScope);
 		if (!scope) return null;
 		const { filePath, overridden } = persistSettingsField(ctx, agent, scope, "model", selectedModel);
-		return overridden
-			? `Saved ${scope} settings override for '${agent.name}' with model '${selectedModel}' in ${filePath}.`
-			: `Cleared model settings override for '${agent.name}' in ${filePath}.`;
+		if (overridden) return `Saved ${scope} settings override for '${agent.name}' with model '${selectedModel}' in ${filePath}.`;
+		if (selectedModel !== undefined) return `Model for '${agent.name}' is already '${selectedModel}' in its own definition; no settings override needed.`;
+		return `Cleared model settings override for '${agent.name}' in ${filePath}.`;
 	}
 
 	const readOnlyMessage = readOnlyAgentMessage(agent, "model");

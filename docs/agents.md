@@ -143,6 +143,12 @@ Disable and restore:
 
 These edits operate in one scope at a time (`~/.pi/agent/` or `.pi/`). Project overrides still win over user ones, so a project-scope disable survives a user-scope enable until you edit the project scope.
 
+## Model setup and onboarding
+
+Every launch of a native agent needs an explicit model in its effective definition; implicit parent-session inheritance no longer unlocks a launch. Run `/subagents-onboarding` in a TUI session or set `subagents.agentOverrides.<name>.model` in user or project settings; the literal `"inherit"` is a valid explicit choice that pins the parent session model. See [models.md](models.md#setup-readiness-and-onboarding) for the readiness rule, precedence, and the gate error.
+
+In TUI sessions, onboarding opens automatically after session start whenever at least one runnable agent is still unconfigured. It runs on `startup`, `new`, `resume`, and `fork`; `reload` does not reopen it. Print, JSON, and RPC sessions never open the picker and their launches report the setup error instead. If another prompt is active when the deferred wizard fires, that attempt is dropped until the next session or a manual run. Cancelling stops automatic retries for the current session and preserves picks already saved; the next session prompts again for the remaining agents. Read-only definitions from extra scan directories cannot be edited by the wizard and are reported with their manual `agentOverrides.<name>.model` path each session until fixed. The wizard skips already-configured agents, and disabled agents, external runners, and runtime-registered agents need no model.
+
 ## Parent prompt discovery
 
 `advertise` defaults to true: every file-defined agent is offered to the parent prompt unless its frontmatter sets `advertise: false`. When the `subagent` tool is active, pi-cciotti adds an agent-owned catalog of names and descriptions to the parent system prompt. Explicitly opted-out agents, disabled agents, runtime-registered agents, and agents excluded by the current capability ceiling are omitted. Advertisement is not supported through settings overrides.

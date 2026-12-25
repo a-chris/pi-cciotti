@@ -17,6 +17,7 @@ import { readWorkflowReceipt } from "../workflows/workflow-receipt.ts";
 import type { SlashSubagentResponse, SlashSubagentUpdate } from "./slash-bridge.ts";
 import { registerPromptWorkflowCommands } from "./prompt-workflows.ts";
 import { openSubagentsAdmin } from "./subagents-admin.ts";
+import { runSubagentsOnboarding } from "./subagents-onboarding.ts";
 import { SUBAGENT_GUIDE_TOPICS } from "../extension/subagent-guide.ts";
 import { openSubagentFleet } from "../tui/fleet.ts";
 import { createBuiltinInspectorPlugins } from "../inspectors/plugins.ts";
@@ -802,6 +803,19 @@ export function registerSlashCommands(
 		description: "Administer subagents: inspect metadata and update models, thinking, or prompts",
 		handler: async (args, ctx) => {
 			await openSubagentsAdmin(pi, ctx, args);
+		},
+	});
+
+	pi.registerCommand("subagents-onboarding", {
+		description: "Pick a model for every subagent that lacks one (TUI wizard)",
+		handler: async (_args, ctx) => {
+			try {
+				const outcome = await runSubagentsOnboarding(pi, ctx);
+				if (outcome === "already-open") ctx.ui.notify("Subagent model onboarding is already open.", "info");
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				ctx.ui.notify(message, "error");
+			}
 		},
 	});
 

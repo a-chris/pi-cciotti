@@ -6,6 +6,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { Static } from "typebox";
 import type { SubagentLaunchParams } from "../../extension/schemas.ts";
 import { discoverAgents, findBlockingAgentDiagnostic, formatUnknownAgentError, resolveAgentName, unknownAgentDiagnosticContext, type AgentConfig, type AgentDiscoveryDiagnostic, type AgentScope, type UnknownAgentDiagnosticContext } from "../../agents/agents.ts";
+import { assertWorkflowChildModelConfigured, findAgentsMissingModel, formatModelGateError, hasExplicitLaunchModel, resolveWorkflowChildModel, SubagentModelGateError } from "../../agents/model-readiness.ts";
 import { getArtifactsDir, getProjectArtifactPackagingWarning, getProjectSubagentsDir } from "../../shared/artifacts.ts";
 import { createAtomicJsonWriter, writeAtomicJson } from "../../shared/atomic-json.ts";
 import { createCapacityResilientJsonWriter } from "../../shared/capacity-resilient-json.ts";
@@ -1844,6 +1845,24 @@ function projectEffectiveAcceptanceSchemas(params: SubagentParamsLike, agents: A
 	return params;
 }
 
+/**
+ * The agents a top-level launch selects that still lack a model, after an explicit per-run model
+ * is honored. Tasks carry only their own model; the top-level `params.model` is never applied to
+ * task children, so it does not unlock them. Unknown names are left to the existing unknown-agent
+ * diagnostics.
+ */
+function missingLaunchModelAgents(params: SubagentParamsLike, agents: AgentConfig[], hasTasks: boolean, hasSingle: boolean): AgentConfig[] {
+	const candidates = new Map<string, AgentConfig>();
+	const consider = (name: string, model: unknown): void => {
+		if (hasExplicitLaunchModel(model)) return;
+		const agent = agents.find((candidate) => candidate.name === name);
+		if (agent) candidates.set(agent.name, agent);
+	};
+	if (hasSingle && params.agent) consider(params.agent, params.model);
+	if (hasTasks) for (const task of params.tasks ?? []) consider(task.agent, task.model);
+	return findAgentsMissingModel([...candidates.values()]);
+}
+
 function validateExecutionInput(
 	params: SubagentParamsLike,
 	agents: AgentConfig[],
@@ -1878,6 +1897,15 @@ function validateExecutionInput(
 			content: [{ type: "text", text: formatUnknownAgentError(params.agent, context) }],
 			isError: true,
 			details: { mode: "single" as const, results: [] },
+		};
+	}
+
+	const missingModels = missingLaunchModelAgents(params, agents, hasTasks, hasSingle);
+	if (missingModels.length > 0) {
+		return {
+			content: [{ type: "text", text: formatModelGateError(missingModels) }],
+			isError: true,
+			details: { mode: getRequestedModeLabel(params), results: [] },
 		};
 	}
 
@@ -2786,6 +2814,46 @@ function applyWorkflowChildOutputClaims(target: Map<string, string>, claims: Map
 	for (const [resolved, key] of claims) target.set(resolved, key);
 }
 
+export interface WorkflowChildAgentResolutionInput {
+	workflowCwd: string;
+	discoverAgents: (cwd: string, scope: AgentScope) => { agents: AgentConfig[] };
+	agents: AgentConfig[];
+	workflowAgentScope?: unknown;
+}
+
+/**
+ * Resolve a workflow child's agent the way launch preparation does, so admission and launch
+ * preparation cannot disagree about which agent a child runs as.
+ */
+function resolveWorkflowChildAgent(input: WorkflowChildAgentResolutionInput, childParams: Record<string, unknown>): AgentConfig | undefined {
+	const childCwd = resolveWorkflowChildLocalCwd({ ...input, params: childParams });
+	const agentScope = resolveExecutionAgentScope(childParams.agentScope ?? input.workflowAgentScope);
+	const discoveredAgents = input.discoverAgents(childCwd, agentScope).agents;
+	return typeof childParams.agent === "string"
+		? resolveAgentName(childParams.agent, discoveredAgents).agent ?? resolveAgentName(childParams.agent, input.agents).agent
+		: undefined;
+}
+
+/**
+ * The agents an admitted batch selects that still lack a model. A child with an explicit
+ * effective model — its own `model` key (which overrides the workflow default even when empty)
+ * or the workflow default when it sets no model key — passes. A resume child re-enters the
+ * retained child contract and is exempt because the original launch bound its model.
+ */
+export function missingWorkflowChildModels(input: WorkflowChildAgentResolutionInput & {
+	calls: Array<{ key: string; params: Record<string, unknown> }>;
+	workflowDefaults: SubagentParamsLike;
+}): AgentConfig[] {
+	const candidates = new Map<string, AgentConfig>();
+	for (const call of input.calls) {
+		if (call.params.resume !== undefined) continue;
+		if (hasExplicitLaunchModel(resolveWorkflowChildModel(call.params, input.workflowDefaults))) continue;
+		const agent = resolveWorkflowChildAgent(input, call.params);
+		if (agent) candidates.set(agent.name, agent);
+	}
+	return findAgentsMissingModel([...candidates.values()]);
+}
+
 function prepareWorkflowChildLaunchParams(input: {
 	workflowDefaults: SubagentParamsLike;
 	childParams: Record<string, unknown>;
@@ -2813,12 +2881,9 @@ function prepareWorkflowChildLaunchParams(input: {
 		const resolvedOutput = resolveWorkflowChildOutputPath({ ctxCwd: input.ctxCwd, workflowCwd: input.workflowCwd, artifactsDir: input.artifactsDir, workflowRunId: input.parentWorkflowRunId, aggregateOutputPath: input.aggregateOutputPath, configuredOutputBaseDir: input.configuredOutputBaseDir, discoverAgents: input.discoverAgents, agents: input.agents, workflowAgentScope: input.workflowAgentScope, key: input.workflowKey, params: input.childParams });
 		if (resolvedOutput.path) childParams = { ...input.childParams, output: resolvedOutput.path };
 	}
-	const childCwd = resolveWorkflowChildLocalCwd({ ...input, params: childParams });
-	const agentScope = resolveExecutionAgentScope(childParams.agentScope ?? input.workflowAgentScope);
-	const discoveredAgents = input.discoverAgents(childCwd, agentScope).agents;
-	const agent = typeof childParams.agent === "string"
-		? resolveAgentName(childParams.agent, discoveredAgents).agent ?? resolveAgentName(childParams.agent, input.agents).agent
-		: undefined;
+	const agent = resolveWorkflowChildAgent(input, childParams);
+	// Admission already rejects these children; this backstop covers prepared launches that bypass it.
+	if (childParams.resume === undefined) assertWorkflowChildModelConfigured(agent, childParams, input.workflowDefaults);
 	const externalAsyncRequired = agent?.runner?.type === "external-cli" || agent?.runner?.type === "external-job";
 	return prepareWorkflowLaunchParams(input.workflowDefaults, childParams, input.parentWorkflowRunId, input.workflowKey, { ...input.options, externalAsyncRequired, outputClaimPath: input.outputClaimPath });
 }
@@ -4691,6 +4756,8 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 								} });
 							},
 							admit: async (calls, admissionSignal) => {
+								const missingModels = missingWorkflowChildModels({ workflowCwd, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, workflowDefaults: workflowChildDefaults, calls });
+								if (missingModels.length > 0) throw new SubagentModelGateError(formatModelGateError(missingModels));
 								await preflightWorkflowWorktrees({ workflowDefaults: workflowChildDefaults, defaultWorktree: deps.config.worktree, calls, ctxCwd: parentCwd, signal: admissionSignal, deadlineAt: workflowDeadlineAt });
 								const outputClaims = workflowChildOutputClaims({ ctxCwd: parentCwd, workflowCwd, artifactsDir: workflowArtifactsDir, workflowRunId, aggregateOutputPath: workflowAggregateOutputPath, configuredOutputBaseDir, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, state: deps.state, claimedOutputPaths, entries: calls });
 								if (outputClaims.error) throw new Error(outputClaims.error);
@@ -4958,6 +5025,8 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						sendWorkflowProgress();
 					},
 					admit: async (calls, admissionSignal) => {
+						const missingModels = missingWorkflowChildModels({ workflowCwd, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, workflowDefaults: workflowChildDefaults, calls });
+						if (missingModels.length > 0) throw new SubagentModelGateError(formatModelGateError(missingModels));
 						await preflightWorkflowWorktrees({ workflowDefaults: workflowChildDefaults, defaultWorktree: deps.config.worktree, calls, ctxCwd: ctx.cwd, signal: admissionSignal, deadlineAt: workflowDeadlineAt });
 						const outputClaims = workflowChildOutputClaims({ ctxCwd: ctx.cwd, workflowCwd, artifactsDir: workflowArtifactsDir, workflowRunId: foregroundWorkflowRunId, aggregateOutputPath: workflowAggregateOutputPath, configuredOutputBaseDir, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, state: deps.state, claimedOutputPaths, entries: calls });
 						if (outputClaims.error) throw new Error(outputClaims.error);
@@ -5319,6 +5388,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 							currentSessionId,
 							sessionError,
 							expandTilde: deps.expandTilde,
+							preferredModelProvider: ctx.model?.provider,
 						})),
 					}],
 					details: { mode: "management", results: [], spawnBudget, activeAsyncCapacity },

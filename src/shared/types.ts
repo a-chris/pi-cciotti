@@ -2071,6 +2071,8 @@ export interface SubagentState {
 	fleetJobs?: Map<string, AsyncJobState>;
 	/** Suppress dynamic status widgets while the fleet overlay owns the viewport. */
 	fleetInspectorOpen?: boolean;
+	/** Session-scoped: cancelling the onboarding wizard stops automatic retries until the next session. */
+	subagentsOnboardingDismissed?: boolean;
 	/** Temporarily suppress dynamic widgets while Pi compacts the session. */
 	widgetsSuspended?: boolean;
 	foregroundRuns?: Map<string, ForegroundResumeRun>;

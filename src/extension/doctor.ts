@@ -1,6 +1,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { discoverAgentsAll, type AgentSource } from "../agents/agents.ts";
+import { mergeAgentsForScope } from "../agents/agent-selection.ts";
+import { findAgentsMissingModel, isModelGateEligible } from "../agents/model-readiness.ts";
 import { isAsyncAvailable } from "../runs/background/async-execution.ts";
 import { formatSpawnBudgetSummary, getSpawnBudgetSnapshot } from "../runs/shared/spawn-budget.ts";
 import { resolveDelegationLevel } from "../policy/delegation-level.ts";
@@ -42,6 +44,8 @@ interface DoctorReportInput {
 	expandTilde?: (value: string) => string;
 	paths?: DoctorPaths;
 	deps?: Partial<DoctorDeps>;
+	/** Active parent session model provider, so provider-scoped overrides count as configured. */
+	preferredModelProvider?: string;
 }
 
 function defaultPaths(): DoctorPaths {
@@ -129,10 +133,26 @@ function formatSessionLines(input: DoctorReportInput): string[] {
 	return lines;
 }
 
-function formatDiscovery(input: DoctorReportInput, deps: DoctorDeps): string[] {
+type AgentsDiscovery = ReturnType<typeof discoverAgentsAll>;
+
+interface DiscoveryResult {
+	discovered?: AgentsDiscovery;
+	error?: unknown;
+}
+
+function runDiscovery(input: DoctorReportInput, deps: DoctorDeps): DiscoveryResult {
+	try {
+		return { discovered: deps.discoverAgentsAll(input.cwd, input.preferredModelProvider) };
+	} catch (error) {
+		return { error };
+	}
+}
+
+function formatDiscovery(input: DoctorReportInput, deps: DoctorDeps, discovery: DiscoveryResult): string[] {
 	return [
 		lineFromCheck("agents", () => {
-			const discovered = deps.discoverAgentsAll(input.cwd);
+			if (!discovery.discovered) throw discovery.error;
+			const discovered = discovery.discovered;
 			const agentCounts = {
 				builtin: discovered.builtin.length,
 				package: discovered.package?.length ?? 0,
@@ -151,6 +171,23 @@ function formatDiscovery(input: DoctorReportInput, deps: DoctorDeps): string[] {
 			return `- skills: total ${skills.length} (${formatSkillSourceCounts(skills)})`;
 		}),
 	];
+}
+
+function formatModelSetupSection(discovery: DiscoveryResult): string {
+	return lineFromCheck("model setup", () => {
+		if (!discovery.discovered) throw discovery.error;
+		const discovered = discovery.discovered;
+		// Same effective dedupe and eligibility predicate the launch gate and onboarding use.
+		const merged = mergeAgentsForScope("both", discovered.user, discovered.project, discovered.builtin, discovered.package ?? []);
+		const runnable = merged.filter((agent) => isModelGateEligible(agent));
+		const missing = findAgentsMissingModel(runnable);
+		const configured = runnable.length - missing.length;
+		const lines = [`- models configured: ${configured} of ${runnable.length} runnable agents`];
+		for (const agent of missing) {
+			lines.push(`- ${agent.name} (${agent.source}): no model configured — run /subagents-onboarding or set agentOverrides.${agent.name}.model ("inherit" pins the parent session model)`);
+		}
+		return lines.join("\n");
+	});
 }
 
 function formatSpawnBudgetSection(input: DoctorReportInput): string[] {
@@ -213,6 +250,7 @@ function formatWorkflowScriptSection(): string[] {
 export function buildDoctorReport(input: DoctorReportInput): string {
 	const paths = input.paths ?? defaultPaths();
 	const deps = { ...DEFAULT_DEPS, ...input.deps };
+	const discovery = runDiscovery(input, deps);
 	const lines = [
 		"Subagents doctor report",
 		"",
@@ -230,7 +268,10 @@ export function buildDoctorReport(input: DoctorReportInput): string {
 		formatExistingDirectory("workflow runs", paths.chainRunsDir),
 		"",
 		"Discovery",
-		...formatDiscovery(input, deps),
+		...formatDiscovery(input, deps, discovery),
+		"",
+		"Model setup",
+		formatModelSetupSection(discovery),
 		"",
 		"Spawn budget",
 		...formatSpawnBudgetSection(input),

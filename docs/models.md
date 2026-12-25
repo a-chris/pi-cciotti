@@ -17,6 +17,24 @@ Each launch resolves an ordered candidate chain: the primary model above, follow
 
 Use `model: "inherit"` in agent frontmatter or `agentOverrides.<name>.model` to select the current parent session model explicitly.
 
+## Setup readiness and onboarding
+
+Every native launch requires an explicit model for the selected agent. An effective agent is configured only when it carries a `model` from one of: agent frontmatter, `subagents.agentOverrides.<name>.model`, `subagents.agentOverridesByProvider.<provider>.<name>.model` for the active parent provider, or an applied `subagents.defaultModel`. The literal `"inherit"` is an explicit choice to pin the parent session model and counts as configured; an agent that only falls back to the parent session model implicitly (`model` unset) does not. Disabled agents, external runners (`external-cli`, `external-job`), and runtime-registered agents are exempt. Removing `subagents.defaultModel` later re-blocks any agent it was filling.
+
+Launching an agent without a configured model is rejected before fork, worktree, claim, or spawn preparation:
+
+```text
+Subagents are not set up yet: no model configured for 'reviewer'. Run /subagents-onboarding or set agentOverrides.reviewer.model (use "inherit" to pin the parent session model).
+```
+
+Parallel `tasks` launches resolve every task agent first, reject the whole batch, and list every missing agent before any child spawns. Workflow children are checked when each child agent is resolved and before that child claims worktree preflight, output claims, fan-out budget, or the `running` status record. Explicit per-run models satisfy that launch only: `/run reviewer[model=...]`, an API launch `model` for a single agent, `task.model` for a task, and a workflow child or workflow default model. A top-level launch `model` does not unlock `tasks`. Management and inspection paths (`subagent_control` status/list/steer/stop, `/subagents*` admin, doctor, models, fleet, and guide) are never gated.
+
+Run `/subagents-onboarding` in a TUI session to walk only runnable agents that lack a model. It shows progress (`2/9`), each agent's source and description, concrete `provider/id` models, and `Inherit parent session model`, which saves the literal `"inherit"`. Each pick is saved immediately: builtin, package, and overridden agents write `subagents.agentOverrides.<name>.model` at the owning scope (user unless project scope wins), while custom agents update their own frontmatter. Cancelling keeps completed picks and reports how many agents still need a model; rerunning continues with the remainder. Read-only extra-directory definitions are reported with their manual `agentOverrides.<name>.model` path instead of being edited. Without a UI the command reports the missing agents and setting path without opening a picker.
+
+The `/subagents` model picker aligns with this contract: `Inherit parent session model` writes the literal `"inherit"` instead of clearing the override, and `Clear model setting` remains the separate choice that removes the model setting.
+
+In TUI sessions, if at least one runnable agent lacks a model, onboarding opens automatically after session start on `startup`, `new`, `resume`, and `fork`; `reload` never reopens it, and print, JSON, and RPC sessions never open the picker. If another prompt is already active when the deferred attempt fires, that attempt is dropped until the next session or a manual `/subagents-onboarding`. Cancelling stops automatic retries for the current session only; the next session prompts again for whatever remains. There is no persistent dismissed flag or `config.json` marker, and the launch gate keeps blocking in every mode in the meantime.
+
 ## Setting defaults and overrides
 
 In `~/.pi/agent/settings.json` (user) or the project config settings file (`.pi/settings.json` in standard Pi; project wins):

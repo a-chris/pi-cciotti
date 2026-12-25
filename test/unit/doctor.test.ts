@@ -4,7 +4,23 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import { buildDoctorReport } from "../../src/extension/doctor.ts";
+import type { AgentConfig } from "../../src/agents/agents.ts";
 import type { SubagentState } from "../../src/shared/types.ts";
+
+function agentFixture(name: string, overrides: Partial<AgentConfig> = {}): AgentConfig {
+	return {
+		name,
+		description: `Test agent: ${name}`,
+		systemPrompt: "",
+		systemPromptMode: "replace",
+		inheritGlobalContext: false,
+		inheritProjectContext: false,
+		inheritSkills: false,
+		source: "builtin",
+		filePath: `/tmp/agents/${name}.md`,
+		...overrides,
+	};
+}
 
 function makeState(cwd: string): SubagentState {
 	return {
@@ -77,6 +93,75 @@ describe("buildDoctorReport", () => {
 			assert.match(report, /- results: missing /);
 			assert.match(report, /- agents: failed — Error: discovery exploded/);
 			assert.match(report, /- skills: total 0 \(none\)/);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("reports configured and missing runnable agents in the model setup section", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-model-setup-"));
+		try {
+			const report = buildDoctorReport({
+				cwd: root,
+				config: {},
+				state: makeState(root),
+				deps: {
+					isAsyncAvailable: () => true,
+					discoverAvailableSkills: () => [],
+					discoverAgentsAll: () => ({
+						builtin: [agentFixture("worker"), agentFixture("scout", { model: "inherit" }), agentFixture("cli", { runner: { type: "external-cli", command: "pi" } })],
+						package: [],
+						user: [agentFixture("reviewer", { source: "user" }), agentFixture("disabled-agent", { source: "user", disabled: true })],
+						project: [agentFixture("worker", { source: "project", model: "openai/gpt-5-mini" })],
+						userDir: root,
+						projectDir: root,
+						userSettingsPath: path.join(root, "user.json"),
+						projectSettingsPath: path.join(root, "project.json"),
+					}),
+				},
+			});
+
+			assert.match(report, /Model setup\n- models configured: 2 of 3 runnable agents\n- reviewer \(user\): no model configured — run \/subagents-onboarding or set agentOverrides\.reviewer\.model \("inherit" pins the parent session model\)/);
+			assert.doesNotMatch(report, /disabled-agent|cli \(builtin\)/);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("passes the preferred model provider to the shared discovery call", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-model-provider-"));
+		try {
+			let calls = 0;
+			let seenProvider: string | undefined;
+			const report = buildDoctorReport({
+				cwd: root,
+				config: {},
+				state: makeState(root),
+				preferredModelProvider: "prov1",
+				deps: {
+					isAsyncAvailable: () => true,
+					discoverAvailableSkills: () => [],
+					discoverAgentsAll: (_cwd, preferredModelProvider) => {
+						calls += 1;
+						seenProvider = preferredModelProvider;
+						return {
+							builtin: [agentFixture("scout", { model: "inherit" })],
+							package: [],
+							user: [],
+							project: [],
+							userDir: root,
+							projectDir: root,
+							userSettingsPath: path.join(root, "user.json"),
+							projectSettingsPath: path.join(root, "project.json"),
+						};
+					},
+				},
+			});
+
+			assert.equal(calls, 1);
+			assert.equal(seenProvider, "prov1");
+			assert.match(report, /Model setup\n- models configured: 1 of 1 runnable agents/);
+			assert.doesNotMatch(report, /no model configured — run/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}

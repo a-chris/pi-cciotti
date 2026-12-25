@@ -50,6 +50,7 @@ import {
 	type ToolBudgetConfig,
 	type SubagentRunMode,
 	type SteeringRecoveryDescriptor,
+	DEFAULT_MAX_SUBAGENT_SPAWNS_PER_RUN,
 	DIRS,
 	SUBAGENT_ASYNC_STARTED_EVENT,
 	SUBAGENT_LIFECYCLE_ARTIFACT_VERSION,
@@ -851,7 +852,7 @@ export function executeAsyncSingle(
 		: path.join(DIRS.async, id);
 	let runFanoutBudget: RunFanoutBudgetDescriptor;
 	try {
-		runFanoutBudget = params.runFanoutBudget ?? createRunFanoutBudget(id, 64);
+		runFanoutBudget = params.runFanoutBudget ?? createRunFanoutBudget(id, DEFAULT_MAX_SUBAGENT_SPAWNS_PER_RUN);
 		fs.mkdirSync(asyncDir, { recursive: true });
 		writeRunFanoutBudgetDescriptor(asyncDir, runFanoutBudget);
 	} catch (error) {

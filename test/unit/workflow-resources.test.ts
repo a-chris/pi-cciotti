@@ -261,6 +261,7 @@ describe("named workflow resources", () => {
 		if (!resolved.ok) return;
 		assert.equal(validateWorkflowScript(resolved.resource.script).ok, true);
 		assert.match(resolved.resource.script, /runs\.run\("planner"/);
+		assert.match(resolved.resource.script, /runs\.run\("plan-review"/);
 		assert.match(resolved.resource.script, /runs\.run\("recon"/);
 		assert.match(resolved.resource.script, /runs\.run\("implement"/);
 		const worktree = "/tmp/perl-fixtures/.pi-perl-fixtures";
@@ -270,24 +271,27 @@ describe("named workflow resources", () => {
 			async host(key) { return { key, kind: "command", ok: true, state: "passed", exitCode: 0, stdout: `WORKTREE ${worktree}`, stderr: "", outputPath: "wt.log", durationMs: 1 }; },
 			async launch(key, params) {
 				calls.push({ key, prequel: params.prequel, cwd: params.cwd, output: params.output });
+				if (key === "plan-review") return { key, ok: true, output: "No issues found.", artifactPaths: [], structuredOutput: { verdict: "OK", findings: [], layers: [{ key: "main", files: ["src/x.ts"], task: "Implement the plan" }] } };
 				if (key === "review-1") return { key, ok: true, output: "review one", artifactPaths: [], structuredOutput: { verdict: "OK", findings: [] } };
 				return { key, ok: true, output: `${key} output`, artifactPaths: [] };
 			},
 			async status(key) { return { key, ok: true, output: "unused", artifactPaths: [] }; },
 		});
-		assert.deepEqual(calls.map(({ key }) => key), ["planner", "recon", "implement", "review-1"]);
+		assert.deepEqual(calls.map(({ key }) => key), ["planner", "plan-review", "recon", "implement", "review-1"]);
 		// The prequel rides with the planner and every child shares the worktree cwd; plan.md
 		// and context.md are pinned into the shared directory for the plan/execute handoff.
 		assert.equal(calls[0].prequel, "Decisions: use pass-through");
 		assert.ok(calls.every(({ cwd }) => cwd === worktree));
 		assert.equal(calls.find(({ key }) => key === "planner")?.output, `${worktree}/plan.md`);
 		assert.equal(calls.find(({ key }) => key === "recon")?.output, `${worktree}/context.md`);
-		const value = execution.value as { phase: string; plan: string; worktree: string | null; branch: string | null; summary: string; verdict: string; fixRounds: number; findings: string[]; implementation: string };
+		const value = execution.value as { phase: string; plan: string; worktree: string | null; branch: string | null; summary: string; planReview: { verdict: string; findings: string[]; revised: boolean }; layers: string[]; verdict: string; fixRounds: number; findings: string[]; implementation: string };
 		assert.equal(value.phase, "executed");
 		assert.equal(value.plan, `${worktree}/plan.md`);
 		assert.equal(value.worktree, worktree);
 		assert.equal(value.branch, "perl/work");
 		assert.equal(value.summary, "planner output");
+		assert.deepEqual(value.planReview, { verdict: "OK", findings: [], revised: false });
+		assert.deepEqual(value.layers, []);
 		assert.equal(value.verdict, "OK");
 		assert.equal(value.fixRounds, 0);
 		assert.deepEqual(value.findings, []);
@@ -303,12 +307,16 @@ describe("named workflow resources", () => {
 		assert.match(resolved.resource.script, /runs\.run\("recon"/);
 		assert.match(resolved.resource.script, /runs\.run\("implement"/);
 		const worktree = "/tmp/perl-fixtures/.pi-perl-fixtures";
-		const calls: Array<{ key: string; cwd?: unknown; output?: unknown }> = [];
+		const calls: Array<{ key: string; cwd?: unknown; output?: unknown; task?: unknown; outputSchema?: unknown }> = [];
 		const execution = await runWorkflowScript({
 			script: resolved.resource.script,
 			async host(key) { return { key, kind: "command", ok: true, state: "passed", exitCode: 0, stdout: `WORKTREE ${worktree}`, stderr: "", outputPath: "wt.log", durationMs: 1 }; },
 			async launch(key, params) {
-				calls.push({ key, cwd: params.cwd, output: params.output });
+				calls.push({ key, cwd: params.cwd, output: params.output, task: params.task, outputSchema: params.outputSchema });
+				if (key === "plan-review") {
+					assert.deepEqual((params.outputSchema as { properties?: { layers?: { minItems?: number; maxItems?: number } } } | undefined)?.properties?.layers, { type: "array", minItems: 1, maxItems: 3, items: { type: "object", additionalProperties: false, required: ["key", "files", "task"], properties: { key: { type: "string" }, files: { type: "array", items: { type: "string" } }, task: { type: "string" } } } });
+					return { key, ok: true, output: "No issues found.", artifactPaths: [], structuredOutput: { verdict: "OK", findings: [], layers: [{ key: "main", files: ["src/x.ts"], task: "Implement the plan" }] } };
+				}
 				if (key.startsWith("review-")) assert.deepEqual((params.outputSchema as { properties?: { verdict?: { enum?: string[] } } } | undefined)?.properties?.verdict?.enum, ["BLOCK", "OK", "OK with notes"]);
 				if (key === "review-1") return { key, ok: true, output: "review one", artifactPaths: [], structuredOutput: { verdict: "BLOCK", findings: ["src/x.ts: missing case"] } };
 				if (key === "review-2") return { key, ok: true, output: "review two", artifactPaths: [], structuredOutput: { verdict: "OK", findings: [] } };
@@ -316,16 +324,21 @@ describe("named workflow resources", () => {
 			},
 			async status(key) { return { key, ok: true, output: "unused", artifactPaths: [] }; },
 		});
-		assert.deepEqual(calls.map(({ key }) => key), ["recon", "implement", "review-1", "fix-1", "review-2"]);
+		assert.deepEqual(calls.map(({ key }) => key), ["plan-review", "recon", "implement", "review-1", "fix-1", "review-2"]);
+		// Plan review runs before any implementation and looks for inaccuracies and overkill.
+		assert.match(String(calls.find(({ key }) => key === "plan-review")?.task), /inexact information/i);
+		assert.match(String(calls.find(({ key }) => key === "plan-review")?.task), /overkill/i);
+		assert.match(String(calls.find(({ key }) => key === "plan-review")?.task), /simplified or restructured/i);
 		assert.ok(calls.every(({ cwd }) => cwd === worktree));
 		// context.md is read back by the implement worker from the shared directory, so the
 		// scout must write it there, not to the managed artifact directory.
 		assert.equal(calls.find(({ key }) => key === "recon")?.output, `${worktree}/context.md`);
-		const value = execution.value as { phase: string; plan: string; worktree: string | null; branch: string | null; verdict: string; fixRounds: number; findings: string[] };
+		const value = execution.value as { phase: string; plan: string; worktree: string | null; branch: string | null; planReview: { verdict: string; findings: string[]; revised: boolean }; verdict: string; fixRounds: number; findings: string[] };
 		assert.equal(value.phase, "executed");
 		assert.equal(value.plan, "plan.md");
 		assert.equal(value.worktree, worktree);
 		assert.equal(value.branch, "perl/work");
+		assert.deepEqual(value.planReview, { verdict: "OK", findings: [], revised: false });
 		assert.equal(value.verdict, "OK");
 		assert.equal(value.fixRounds, 1);
 		assert.deepEqual(value.findings, []);
@@ -341,17 +354,107 @@ describe("named workflow resources", () => {
 			async host(key) { return { key, kind: "command", ok: true, state: "passed", exitCode: 0, stdout: "WORKTREE /tmp/perl-fixtures/.pi-perl-fixtures", stderr: "", outputPath: "wt.log", durationMs: 1 }; },
 			async launch(key) {
 				calls.push(key);
+				if (key === "plan-review") return { key, ok: true, output: "No issues found.", artifactPaths: [], structuredOutput: { verdict: "OK", findings: [], layers: [{ key: "main", files: ["src/x.ts"], task: "Implement the plan" }] } };
 				if (key.startsWith("review-")) return { key, ok: true, output: "blocked", artifactPaths: [], structuredOutput: { verdict: "BLOCK", findings: ["still broken"] } };
 				return { key, ok: true, output: "done", artifactPaths: [] };
 			},
 			async status(key) { return { key, ok: true, output: "unused", artifactPaths: [] }; },
 		});
-		assert.deepEqual(calls, ["recon", "implement", "review-1", "fix-1", "review-2"]);
+		assert.deepEqual(calls, ["plan-review", "recon", "implement", "review-1", "fix-1", "review-2"]);
 		const value = execution.value as { phase: string; verdict: string; fixRounds: number; findings: string[] };
 		assert.equal(value.phase, "executed");
 		assert.equal(value.verdict, "BLOCK");
 		assert.equal(value.fixRounds, 1);
 		assert.deepEqual(value.findings, ["still broken"]);
+	});
+
+	it("sends plan review findings back to the planner before recon and implementation", async () => {
+		const resolved = resolveWorkflowResource("perl", { task: "Fix auth", prequel: "Decisions: keep the public API" });
+		assert.equal(resolved.ok, true);
+		if (!resolved.ok) return;
+		const worktree = "/tmp/perl-fixtures/.pi-perl-fixtures";
+		const calls: Array<{ key: string; agent?: unknown; task?: unknown; prequel?: unknown; cwd?: unknown; output?: unknown; outputSchema?: unknown }> = [];
+		const execution = await runWorkflowScript({
+			script: resolved.resource.script,
+			async host(key) { return { key, kind: "command", ok: true, state: "passed", exitCode: 0, stdout: `WORKTREE ${worktree}`, stderr: "", outputPath: "wt.log", durationMs: 1 }; },
+			async launch(key, params) {
+				calls.push({ key, agent: params.agent, task: params.task, prequel: params.prequel, cwd: params.cwd, output: params.output, outputSchema: params.outputSchema });
+				if (key === "plan-review") return { key, ok: true, output: "Plan needs work", artifactPaths: [], structuredOutput: { verdict: "BLOCK", findings: ["Step 2 names a missing file", "The helper is overkill"], layers: [{ key: "old", files: ["src/old.ts"], task: "Old plan" }] } };
+				if (key === "plan-revise") return { key, ok: true, output: "revised", artifactPaths: [], structuredOutput: { layers: [{ key: "auth", files: ["src/auth.ts"], task: "Fix auth" }] } };
+				if (key === "review-1") return { key, ok: true, output: "ok", artifactPaths: [], structuredOutput: { verdict: "OK", findings: [] } };
+				return { key, ok: true, output: `${key} output`, artifactPaths: [] };
+			},
+			async status(key) { return { key, ok: true, output: "unused", artifactPaths: [] }; },
+		});
+		assert.deepEqual(calls.map(({ key }) => key), ["planner", "plan-review", "plan-revise", "recon", "implement", "review-1"]);
+		const revision = calls.find(({ key }) => key === "plan-revise")!;
+		assert.equal(revision.agent, "planner");
+		assert.equal(revision.cwd, worktree);
+		// The revision edits plan.md in place and must not claim a second output path:
+		// the initial planner already owns plan.md, and a distinct output path would
+		// override the planner's instruction to update plan.md.
+		assert.equal(revision.output, false);
+		assert.equal(calls.find(({ key }) => key === "planner")?.output, `${worktree}/plan.md`);
+		const explicitOutputs = calls.map(({ output }) => output).filter((output): output is string => typeof output === "string");
+		assert.equal(new Set(explicitOutputs).size, explicitOutputs.length);
+		assert.equal(revision.prequel, "Decisions: keep the public API");
+		assert.match(String(revision.task), /Revise plan\.md in place/);
+		assert.match(String(revision.task), /Step 2 names a missing file/);
+		assert.match(String(revision.task), /The helper is overkill/);
+		assert.deepEqual((revision.outputSchema as { required?: string[] } | undefined)?.required, ["layers"]);
+		const value = execution.value as { planReview: { verdict: string; findings: string[]; revised: boolean }; layers: string[] };
+		assert.deepEqual(value.planReview, { verdict: "BLOCK", findings: ["Step 2 names a missing file", "The helper is overkill"], revised: true });
+		assert.deepEqual(value.layers, []);
+	});
+
+	it("runs one scout and one worker per independent layer when layers own non-overlapping files", async () => {
+		const resolved = resolveWorkflowResource("perl", {});
+		assert.equal(resolved.ok, true);
+		if (!resolved.ok) return;
+		const worktree = "/tmp/perl-fixtures/.pi-perl-fixtures";
+		const calls: Array<{ key: string; agent?: unknown; task?: unknown; cwd?: unknown; output?: unknown }> = [];
+		const execution = await runWorkflowScript({
+			script: resolved.resource.script,
+			async host(key) { return { key, kind: "command", ok: true, state: "passed", exitCode: 0, stdout: `WORKTREE ${worktree}`, stderr: "", outputPath: "wt.log", durationMs: 1 }; },
+			async launch(key, params) {
+				calls.push({ key, agent: params.agent, task: params.task, cwd: params.cwd, output: params.output });
+				if (key === "plan-review") return { key, ok: true, output: "No issues found.", artifactPaths: [], structuredOutput: { verdict: "OK", findings: [], layers: [{ key: "api", files: ["src/api.ts"], task: "Add the API route" }, { key: "ui", files: ["src/ui.ts"], task: "Render the button" }] } };
+				if (key.startsWith("review-")) return { key, ok: true, output: "ok", artifactPaths: [], structuredOutput: { verdict: "OK", findings: [] } };
+				return { key, ok: true, output: `${key} output`, artifactPaths: [] };
+			},
+			async status(key) { return { key, ok: true, output: "unused", artifactPaths: [] }; },
+		});
+		assert.deepEqual(calls.map(({ key }) => key), ["plan-review", "recon-api", "recon-ui", "implement-api", "implement-ui", "review-1"]);
+		assert.ok(calls.every(({ cwd }) => cwd === worktree));
+		assert.equal(calls.find(({ key }) => key === "recon-api")?.output, `${worktree}/context-api.md`);
+		assert.equal(calls.find(({ key }) => key === "recon-ui")?.output, `${worktree}/context-ui.md`);
+		assert.match(String(calls.find(({ key }) => key === "implement-ui")?.task), /context-ui\.md/);
+		assert.match(String(calls.find(({ key }) => key === "implement-ui")?.task), /src\/ui\.ts/);
+		assert.match(String(calls.find(({ key }) => key === "implement-api")?.task), /Add the API route/);
+		const value = execution.value as { layers: string[]; implementation: string; planReview: { verdict: string; revised: boolean } };
+		assert.deepEqual(value.layers, ["api", "ui"]);
+		assert.equal(value.implementation, "implement-api output\n\nimplement-ui output");
+		assert.deepEqual(value.planReview, { verdict: "OK", findings: [], revised: false });
+	});
+
+	it("falls back to one scout and worker when layer files overlap", async () => {
+		const resolved = resolveWorkflowResource("perl", {});
+		assert.equal(resolved.ok, true);
+		if (!resolved.ok) return;
+		const calls: string[] = [];
+		const execution = await runWorkflowScript({
+			script: resolved.resource.script,
+			async host(key) { return { key, kind: "command", ok: true, state: "passed", exitCode: 0, stdout: "WORKTREE /tmp/perl-fixtures/.pi-perl-fixtures", stderr: "", outputPath: "wt.log", durationMs: 1 }; },
+			async launch(key) {
+				calls.push(key);
+				if (key === "plan-review") return { key, ok: true, output: "No issues found.", artifactPaths: [], structuredOutput: { verdict: "OK", findings: [], layers: [{ key: "one", files: ["src/shared.ts"], task: "First slice" }, { key: "two", files: ["src/shared.ts"], task: "Second slice" }] } };
+				if (key.startsWith("review-")) return { key, ok: true, output: "ok", artifactPaths: [], structuredOutput: { verdict: "OK", findings: [] } };
+				return { key, ok: true, output: "done", artifactPaths: [] };
+			},
+			async status(key) { return { key, ok: true, output: "unused", artifactPaths: [] }; },
+		});
+		assert.deepEqual(calls, ["plan-review", "recon", "implement", "review-1"]);
+		assert.deepEqual((execution.value as { layers: string[] }).layers, []);
 	});
 
 	it("sanitizes perl worktree slugs into safe lane names", () => {
@@ -379,6 +482,7 @@ describe("named workflow resources", () => {
 				},
 				async launch(key, params) {
 					assert.equal(params.cwd, "/tmp/perl-fixtures/.pi-perl-fixtures-auth-fix");
+					if (key === "plan-review") return { key, ok: true, output: "No issues found.", artifactPaths: [], structuredOutput: { verdict: "OK", findings: [], layers: [{ key: "main", files: ["src/x.ts"], task: "Implement the plan" }] } };
 					if (key.startsWith("review-")) return { key, ok: true, output: "ok", artifactPaths: [], structuredOutput: { verdict: "OK", findings: [] } };
 				return { key, ok: true, output: "done", artifactPaths: [] };
 			},
@@ -393,6 +497,8 @@ describe("named workflow resources", () => {
 				worktree: "/tmp/perl-fixtures/.pi-perl-fixtures-auth-fix",
 				branch: "perl/work-auth-fix",
 				summary: "done",
+				planReview: { verdict: "OK", findings: [], revised: false },
+				layers: [],
 				verdict: "OK",
 				fixRounds: 0,
 				findings: [],

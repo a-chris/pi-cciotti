@@ -1,32 +1,21 @@
 # pi-cciotti
 
-Most subagent setups burn context on giant schemas before the agent does any work. `pi-cciotti` keeps the model-facing surface small and predictable: three delegation tools whose descriptions and schemas total about 3,500 characters.
+A de-bloated subagent system that keeps your AI's focus where it actually matters.
 
-`pi-cciotti` lets one Pi session delegate focused work to child agents. You ask in plain language, Pi hands the job to a specialist, and the result comes back into the conversation. Code review, scouting, implementation, parallel audits, background jobs: anything that benefits from a second or third set of model eyes.
+`pi-cciotti` lets one parent Pi session delegate bounded work to focused child agents. The parent keeps intent, decisions, and final acceptance. Each child gets only the context its job needs, runs one task, and returns a result or `BLOCKED: <reason>`. Use it for code review, scouting, planning, implementation, research, writing, parallel audits, and background jobs.
 
 <p align="center">
   <img width="800" height="500" alt="picciotti" src="https://github.com/user-attachments/assets/85804928-8632-41a1-abdc-90ada8ffe3d6" />
 </p>
 
-## Why use it
+## Why pi-cciotti
 
-`pi-cciotti` is a fork of [nicobailon/pi-subagents](https://github.com/nicobailon/pi-subagents) with a narrower contract focused on predictable delegation.
-
-**Clear handoffs.** Each child takes one task and returns a result. If it cannot finish safely, it returns `BLOCKED: <reason>` so the parent can decide what to do next.
-
-**Review the plan before it runs.** `/perla` writes `plan.md` and stops; calling it again executes the plan through scout, worker, and a bounded review loop in its own worktree. `/perl` is the same engine without the pause. You stay in control without having to supervise every step.
-
-**Delegation on your terms.** Choose how often Pi delegates once in config, from `never` to `aggressive`, instead of repeating the rule in every prompt. `never` removes about 2.8KB from each parent turn on a 16-agent setup while keeping agents available when you ask for them.
-
-**A small surface.** The model gets separate tools for launching a child, composing workflows, and managing runs, each with one clear job. Their combined descriptions are about 520 characters, down from 890, while deeper guidance stays in the docs.
-
-**The right context for each job.** A child can start fresh, fork the parent session, or receive a focused summary shaped for its role. Reviewers get decisions and diffs; scouts get entry points, without either receiving more context than the job needs.
-
-**Documentation you can trust.** The README, guides, and skills are checked against live tool schemas, so examples do not teach calls the tools reject. The contract test fails when the model-facing docs drift.
-
-**Failures are explicit.** Settings that change what a run does are validated: a bad value stops the config load with a clear error instead of silently falling back to defaults.
-
-**Focused orchestration.** The parent coordinates the work, and children cannot create more children. A top-level run allows six cumulative child spawns by default, which stops accidental fan-out early.
+- **Focused context for every child.** A child starts fresh, forks the parent session, or receives a role-directed summary brief. The brief carries the requirements, decisions, constraints, paths, and open questions that child's job needs instead of a generic transcript dump. Summary briefs reuse the parent's cache when available to reduce token usage.
+- **A small, deliberate model surface.** Three delegation tools (`subagent`, `subagent_workflow`, `subagent_control`) plus `bg_wait`. Schemas reject invalid call shapes before launch, served guides return bounded sections, and contract tests fail when docs drift from the tools.
+- **Clear handoffs.** One bounded task per child, one-shot report back. A child that cannot finish safely returns `BLOCKED: <reason>` as a first-class terminal status. Acceptance gates and structured results keep completion evidence-based.
+- **Control stays with the operator.** `delegationLevel` sets how eagerly Pi delegates. Agents own their policy for default context, model, and skills. Spawn caps, concurrency limits, and worktree isolation bound what runs, and every live run stays visible.
+- **Orchestration when it earns its keep.** `/perla` pauses for review of `plan.md` before execution; `/perl` runs the same plan, plan review, scout(s), worker(s), and review loop unattended. Both work in an isolated Git worktree. Scripted `subagent_workflow` runs cover custom fanout, sequencing, steering, and retries.
+- **Specialists included.** `scout`, `planner`, `worker`, `reviewer`, `oracle`, `researcher`, `evidence-auditor`, `copywriter`, and `delegate` ship ready to use.
 
 ## Install
 
@@ -36,19 +25,13 @@ Install from this repository, not the npm registry:
 pi install https://github.com/a-chris/pi-cciotti
 ```
 
-This tracks the default branch. To pin a tag for a reproducible install, add it to the URL (`@v0.69.0`); `pi update --extensions` then reconciles the checkout to that ref. From a local clone of this repo, a path install works too and picks up edits on reload:
+> **Not on npm.** The registry name `pi-subagents` belongs to a different project: `pi install npm:pi-subagents` installs that package instead of `pi-cciotti`, and its versions do not match the tags in this repository.
 
-```bash
-pi install /path/to/pi-cciotti
-```
-
-> **Not on npm.** The registry name `pi-subagents` belongs to the upstream project this fork is based on: `pi install npm:pi-subagents` would install upstream's newest release, which does not contain this fork's changes and whose version numbers no longer line up with the tags in this repository.
-
-That is the only required step. Background children use the host's SDK: npm Pi keeps its detached Node runner; the official Pi 0.85.1 Linux x64 standalone release loads the same runner through Pi's embedded SDK, without a separate SDK install. See [Standalone background execution](docs/standalone-background.md) for the supported boundary and validation gate. To try the extension in a single session without installing it, use `pi -e /path/to/pi-cciotti`.
+Background children use the host SDK. Npm Pi keeps its detached Node runner. The official Pi 0.85.1 Linux x64 standalone release loads the same runner through Pi's embedded SDK without a separate SDK install. See [Standalone background execution](docs/standalone-background.md) for the supported boundary and validation gate.
 
 ## Try this first
 
-No agent files to write, no config, no slash commands to learn. After installing, ask Pi in plain language:
+No agent files, config, or slash commands are required to start. Ask Pi in plain language:
 
 ```text
 Use reviewer to review this diff.
@@ -66,95 +49,120 @@ Use scout to understand this code based on our discussion, then ask me clarifica
 Run parallel reviewers: one for correctness, one for tests, and one for unnecessary complexity.
 ```
 
-That is enough to start. Pi decides whether to call the `subagent` tool, which agent to use, and how to compose the work.
+Or run `/perla <task>` to write `plan.md` and stop for your review.
+
+Pi decides whether to call `subagent`, which agent fits, and how to compose the work.
 
 ## How it works
 
-Pi is the parent session. A subagent is a focused child Pi session with its own job.
+Pi is the parent session. A subagent is a focused child Pi session with its own prompt, tools, and model policy.
 
-When you ask for a subagent, Pi starts the child, gives it the task, and brings the result back. Foreground children run as sessions inside the parent Pi process and stream in the conversation. Background children run as sessions inside a detached runner process that keeps working after control returns to you (an omitted `async` backgrounds the run; that is the default).
+When you ask for a subagent, Pi starts the child, passes the task, and brings the result back into the conversation. Foreground children run inside the parent Pi process and stream progress in the conversation. Background children run in a detached runner process that keeps working after control returns to you. An omitted `async` backgrounds the run by default.
 
-Installing the extension does not start an automatic reviewer in the background. It gives Pi a delegation tool. If you want every implementation reviewed, say so in your prompt or project instructions:
+Installing `pi-cciotti` does not launch an automatic reviewer on every edit. Delegation is operator-directed. To request review after implementation, say so in your prompt or project instructions:
 
 ```text
 When you finish implementing, run a reviewer subagent before summarizing.
 ```
 
-To set that appetite once instead of per request, set `delegationLevel` in the subagent config: `never`, `rarely`, `standard` (default), or `aggressive`. See [Configuration](docs/configuration.md#delegationlevel).
+To set that appetite once in config instead of per request, configure `delegationLevel` (`never`, `rarely`, `standard`, or `aggressive`). See [Configuration](docs/configuration.md#delegationlevel).
+
+## Context for each child
+
+Each agent declares its own `defaultContext` in frontmatter or settings overrides:
+
+- **Fresh:** The child starts with a clean session and only the task, reads, and agent prompt.
+- **Fork:** The child branches from the parent session file and current leaf when both exist. If not, the implicit default falls back to fresh.
+- **Summary brief:** The runtime distills a role-directed brief from the parent session and prepends it to the child task. The brief is shaped by the agent's `description` and optional `contextBrief`, so a scout gets entry points while a reviewer gets decisions and diffs. The child has no access to the parent chat, so the brief carries the requirements, decisions, constraints, paths, and open questions its job needs. Cache-aware replay reuses the parent's provider prompt cache when available. If brief generation fails or no persisted parent session exists, the run falls back to fresh with a warning.
+
+Policy stays on the agent definition rather than on individual tool calls.
 
 ## Builtin agents
 
-The extension ships with agents you can use immediately:
+Nine builtins ship in the package and can be overridden in user or project config:
 
 | Agent | Use it when you want... |
 |-------|--------------------------|
-| `scout` | Fast local codebase recon: relevant files, entry points, data flow, risks. |
-| `researcher` | Web/docs research with sources and a concise research brief. Requires [pi-web-access in the child](docs/agents.md#web-research-prerequisites). |
-| `evidence-auditor` | Independently checks whether important research claims are supported by their sources. Requires [pi-web-access in the child](docs/agents.md#web-research-prerequisites). |
-| `planner` | Writes an executable `plan.md` from the brainstormed direction; the plan phase of `/perl` and `/perla`. Not advertised to the model by default. |
-| `worker` | Implementation work. Edits files, validates, escalates unapproved decisions instead of guessing. |
-| `reviewer` | Read-only review against the task/plan: tests, edge cases, and simplicity. It reports fixes instead of applying them. |
-| `oracle` | A second opinion before acting. Challenges assumptions without editing. |
-| `copywriter` | Clear, factual prose for docs, READMEs, changelogs, wiki pages, notes, and PR descriptions. Read-only: it returns the text and the caller applies it. |
+| `scout` | Fast local codebase recon: relevant files, entry points, data flow, and risks. |
+| `planner` | An executable `plan.md` from the settled direction (with optional `## Layers` for large independent changes); the plan phase of `/perl` and `/perla`. Not advertised by default. |
+| `worker` | Implementation of a bounded task. Edits files, validates, and escalates unapproved decisions. |
+| `reviewer` | Read-only review of diffs, plans, and PRs: tests, edge cases, and simplicity. Reports fixes instead of applying them. |
+| `oracle` | A second opinion before acting. Challenges assumptions without editing files. |
+| `researcher` | Web and docs research with sources and a concise brief. Requires [pi-web-access in the child](docs/agents.md#web-research-prerequisites). |
+| `evidence-auditor` | Independent check of whether research claims are supported by their sources. Requires [pi-web-access in the child](docs/agents.md#web-research-prerequisites). |
+| `copywriter` | Clear, factual prose for docs, READMEs, changelogs, wiki pages, notes, and PR descriptions. Read-only. |
 | `delegate` | A lightweight general delegate that inherits the parent model. |
 
-Rule of thumb: `scout` before you understand the code, `planner` to settle the plan before implementing, `researcher` before you trust external facts, `evidence-auditor` before you rely on important research, `copywriter` before you write prose about the work, `worker` to implement, `reviewer` to check, and `oracle` when the decision itself feels risky.
+Rule of thumb: `scout` before you understand the code, `planner` to settle the plan before implementing, `researcher` before you trust external facts, `evidence-auditor` before you rely on important research, `copywriter` before you write prose about the work, `worker` to implement, `reviewer` to check, and `oracle` when the decision feels risky.
 
-## Common workflows
-
-The package includes `/council` and the `council-mode` skill; the `council-*` advisor agents are profiles you define yourself, not builtins.
+## Workflows and orchestration
 
 | Want | Ask naturally |
 |------|---------------|
 | Get a second opinion | "Ask oracle to review this plan and challenge assumptions." |
-| Solve a hard problem | "Use oracle to investigate this bug before we edit." |
+| Investigate before editing | "Use oracle to investigate this bug before we edit." |
 | Review a diff | "Use reviewer to review this diff." |
 | Run parallel reviewers | "Run reviewers for correctness, tests, and cleanup." |
 | Debate a material decision | "Use `/council` to compare this decision with independent advisors." |
 | Implement then review | "Implement this, then review it." |
 | Review until clean | "Run a review loop on this change with a max of 3 rounds." |
-| Plan, review, then execute | "`/perla <task>` writes `plan.md` and stops for your review; calling `/perla` again executes it (scout, worker, reviewer loop) in a worktree on `perl/work`. A `slug` arg gives a concurrent task its own lane." |
-| Execute a plan carefully | "Have worker implement this approved plan, then run reviewers and apply the feedback." |
+| Plan, review, then execute | "`/perla <task>` writes `plan.md` and stops; `/perla` runs plan review and executes the reviewed plan." |
+| Plan and execute unattended | "`/perl <task>` writes `plan.md`, runs plan review, and runs scout(s), worker(s), and review rounds without pausing." |
 | Scout before planning | "Use scout to inspect the auth flow before planning." |
 | Run in the background | "Run this in the background." |
-| Use a saved workflow | "Run the review workflow on this branch." |
 | Browse agents | "Show me the available subagents." |
 | See running work | "Show active async runs." or "Show the subagent fleet." |
 | Check setup | "Check whether subagents are configured correctly." |
 
-For implementation work, the recommended loop is `clarify → scout → worker → fresh reviewers → worker`. Packaged prompt shortcuts like `/parallel-review` and `/review-loop` make these patterns repeatable — see [Workflows](docs/workflows.md).
+For implementation work, the recommended loop is `clarify -> scout -> worker -> fresh reviewers -> worker`.
 
-## Where running work shows up
+- `/perla` writes `plan.md` and stops for your review. Calling `/perla` with the same slug runs plan review (revising `plan.md` if needed), then executes through scout(s), worker(s), and a bounded reviewer loop in a shared Git worktree.
+- `/perl` runs the same engine without pausing. Add a `slug` argument to give a concurrent task its own worktree lane.
+- `/council` uses the bundled `council-mode` skill to convene advisor profiles you define yourself (`council-*` agents are not builtins).
+- Packaged prompt shortcuts such as `/parallel-review` and `/review-loop` make repeatable patterns easy to invoke.
+- For multi-step fanout, sequencing, steering, and retries in code, use `subagent_workflow` with the `source` parameter. See [Workflows](docs/workflows.md).
 
-Foreground runs stream progress in the conversation. Background runs keep going in a detached runner process.
+## Visibility and control
 
-In the TUI, a persistent FleetView below the editor keeps active work visible. `/subagents-fleet` opens a live inspector where you can browse children, read transcripts, steer a running child, or stop a run. You can also just ask: "Show me the current async runs."
+Foreground runs stream progress in the conversation. Background runs keep working in a detached runner process.
 
-Details, keybindings, and the machine-readable run artifacts are in [Observability](docs/observability.md).
+In the TUI, a persistent FleetView below the editor (or above it with `fleetViewPlacement`) keeps active runs visible. While children are live, it also shows each child's current context size in Pi's footer, so you can see how full each window is.
 
-For bounded orchestration, `maxSubagentSpawnsPerRun` caps how many children one top-level run can spawn. It defaults to 6 and is separate from active-concurrency and session-wide spawn limits. See [Configuration](docs/configuration.md#maxsubagentspawnsperrun).
+Run `/subagents-fleet` to open the live inspector: browse children, read transcripts, steer a running child, or stop a run. `/subagents-stop` and `/subagents-steer` cover the same controls from a non-TUI session, and `subagent_control` exposes status, stop, steer, and resume to the model. You can also ask Pi: "Show the current async runs."
 
-## If something feels off
+Nested children are checked for stalls and dead runner processes, and a notice reaches the parent instead of a hidden failure.
 
-```text
-/subagents-doctor
-```
+`maxSubagentSpawnsPerRun` caps how many children one top-level run can spawn. It defaults to 64 and is separate from active-concurrency and session-wide spawn limits. See [Configuration](docs/configuration.md#maxsubagentspawnsperrun).
 
-or ask: "Check whether subagents are set up correctly."
+## Configuration
 
-For installed-version help, use `subagent_control({ action: "guide", topic: "workflows" })` to read a packaged topic, or `subagent_control({ action: "guide" })` for the packaged overview; `/subagents-guide [topic]` is the slash equivalent. The available topics are `overview`, `workflows`, `agents`, `missions`, `observability`, `tool-reference`, `configuration`, `models`, and `extension-api`.
+Set `delegationLevel` in subagent config to control how eagerly Pi delegates:
+
+- `never`: delegate only when asked explicitly in the current request. The advertised agent catalog is withdrawn from each parent turn (about 2.8 KB saved per turn on a 16-agent setup), while agents stay callable by name.
+- `rarely`: delegate for large slices or when delegation is clearly needed.
+- `standard`: the default. Delegate moderate or complex bounded work when it materially helps; the parent keeps decisions and final acceptance.
+- `aggressive`: to prefer delegation whenever it materially helps; the parent keeps decisions and final acceptance.
+
+See [Configuration](docs/configuration.md#delegationlevel) for all keys and environment variables. Config validation fails closed: an invalid value stops the config load with an explicit error instead of silently falling back to defaults.
+
+Run `/subagents-doctor` to check your setup.
 
 ## Documentation
-
-The full reference lives in `docs/`:
 
 | Doc | What's in it |
 |-----|--------------|
 | [Agents](docs/agents.md) | Custom agents, frontmatter reference, overriding builtins, tools, extensions, skills, per-agent memory. |
-| [Models](docs/models.md) | Single-model selection and launch, defaults, per-role overrides, recommended tiering, thinking levels, model scope enforcement. |
-| [Workflows](docs/workflows.md) | Orchestration patterns, prompt shortcuts, scripted workflows, worktree isolation, child-to-parent coordination. |
-| [Tool reference](docs/tool-reference.md) | Every `subagent` parameter, management actions, status/control actions, acceptance gates, external CLI runners. |
+| [Models](docs/models.md) | Single-model selection and launch, defaults, per-role overrides, fallback models, recommended tiering, thinking levels, model scope enforcement. |
+| [Workflows](docs/workflows.md) | Orchestration patterns, prompt shortcuts, scripted workflows, worktree isolation, direct commands, prompt-template integration. |
+| [Tool reference](docs/tool-reference.md) | Parameters and actions for `subagent`, `subagent_workflow`, `subagent_control`, and `bg_wait`, plus acceptance gates and external CLI runners. |
 | [Observability](docs/observability.md) | FleetView, the fleet inspector, run artifacts, lifecycle events, child session files. |
-| [Missions](docs/missions.md) | Durable mission records, delivery receipts, run recovery. |
+| [Missions](docs/missions.md) | Durable mission records, goal missions, workflow state, run recovery. |
 | [Configuration](docs/configuration.md) | Every `config.json` key and environment variable. |
-| [Extension API](docs/extension-api.md) | The RPC, delegation API, preflight, capability ceilings, [trusted workflow resources](docs/extension-api.md#trusted-workflow-resources), background-work providers. |
+| [Standalone background](docs/standalone-background.md) | Supported standalone Pi target, embedded SDK runner boundary, and validation gate. |
+| [Extension API](docs/extension-api.md) | RPC, delegation API, preflight, capability ceilings, [trusted workflow resources](docs/extension-api.md#trusted-workflow-resources), background-work providers. |
+
+## If something feels off
+
+Run `/subagents-doctor`, or ask Pi: "Check whether subagents are set up correctly."
+
+For help matching your installed version, run `/subagents-guide [topic]`. Available topics are `overview`, `workflows`, `agents`, `missions`, `observability`, `tool-reference`, `configuration`, `models`, and `extension-api`.

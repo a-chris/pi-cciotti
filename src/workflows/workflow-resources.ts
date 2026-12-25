@@ -175,6 +175,7 @@ function resolveReview(args: Readonly<Record<string, unknown>>): ReturnType<Work
 
 const PERL_MAX_REVIEW_ROUNDS = 10;
 const PERL_DEFAULT_REVIEW_ROUNDS = 3;
+const PERL_MAX_LAYERS = 3;
 const PERL_WORKTREE_BRANCH = "perl/work";
 const PERL_WORKTREE_SETUP_TIMEOUT_MS = 30_000;
 const PERL_SLUG_MAX_LENGTH = 40;
@@ -250,26 +251,135 @@ const planPath = base ? base + "/plan.md" : "plan.md";
 `;
 }
 
+const PERL_LAYER_SCHEMA = {
+	type: "object",
+	additionalProperties: false,
+	required: ["key", "files", "task"],
+	properties: {
+		key: { type: "string" },
+		files: { type: "array", items: { type: "string" } },
+		task: { type: "string" },
+	},
+};
+
+const PERL_PLAN_REVIEW_SCHEMA = {
+	type: "object",
+	additionalProperties: false,
+	required: ["verdict", "layers"],
+	properties: {
+		verdict: { type: "string", enum: ["BLOCK", "OK", "OK with notes"] },
+		findings: { type: "array", items: { type: "string" } },
+		layers: { type: "array", minItems: 1, maxItems: PERL_MAX_LAYERS, items: PERL_LAYER_SCHEMA },
+	},
+};
+
+const PERL_PLAN_LAYERS_SCHEMA = {
+	type: "object",
+	additionalProperties: false,
+	required: ["layers"],
+	properties: {
+		layers: { type: "array", minItems: 1, maxItems: PERL_MAX_LAYERS, items: PERL_LAYER_SCHEMA },
+	},
+};
+
+const PERL_IMPLEMENTATION_REVIEW_SCHEMA = {
+	type: "object",
+	additionalProperties: false,
+	required: ["verdict"],
+	properties: {
+		verdict: { type: "string", enum: ["BLOCK", "OK", "OK with notes"] },
+		findings: { type: "array", items: { type: "string" } },
+	},
+};
+
 /**
  * Generated-script tail for the execute phase (assumes the worktree preamble
- * already ran): scout writes context.md, worker implements plan.md, then up to
- * `rounds` reviewer/fix rounds with a machine-readable verdict. `resultFields`
- * completes the returned evidence object, because the bare execute call and the
- * unattended plan+execute run report slightly different shapes.
+ * already ran): a reviewer vets plan.md before any implementation and can send
+ * a blocked plan back to the planner, then one scout and one worker (or one
+ * scout and worker per non-overlapping layer) carry out plan.md, followed by up
+ * to `rounds` reviewer/fix rounds with a machine-readable verdict.
+ * `resultFields` completes the returned evidence object, because the bare
+ * execute call and the unattended plan+execute run report slightly different
+ * shapes.
  */
-function perlExecuteScript(rounds: number, branch: string, implementLaunch: Record<string, unknown>, resultFields: string): string {
-	const reviewSchema = {
-		type: "object",
-		additionalProperties: false,
-		required: ["verdict"],
-		properties: {
-			verdict: { type: "string", enum: ["BLOCK", "OK", "OK with notes"] },
-			findings: { type: "array", items: { type: "string" } },
-		},
+function perlExecuteScript(rounds: number, prequel: string | undefined, implementLaunch: Record<string, unknown>, resultFields: string): string {
+	const planReviewLaunch: Record<string, unknown> = {
+		agent: "reviewer",
+		task: "Review plan.md before any implementation. Read plan.md and check it against the repository's actual code, project instructions, patterns, and standards. Spot inexact information (wrong paths, symbols, commands, or assumptions), decisions that conflict with project conventions or the approved scope, and steps that are overkill and could be simplified or restructured. Report only concrete findings (plan section or code location, issue, why it matters) with a merge verdict. Do not implement anything. Also return the plan's execution layers in the structured output: one layer per independent layer in plan.md's Layers section, with its key, owned files, and task; when the plan does not split into independent layers, return one layer covering the whole plan.",
+		async: false,
+		worktree: false,
+		outputSchema: PERL_PLAN_REVIEW_SCHEMA,
 	};
-	return `const reviewSchema = ${JSON.stringify(reviewSchema)};
-const recon = await runs.run("recon", intoWt({ agent: "scout", task: "Read plan.md and write context.md for the worker that will implement it: the exact files and seams to touch, existing conventions, and the verification commands that already exist. Do not implement anything.", async: false, output: true, worktree: false }, "context.md"));
-const implementation = await runs.run("implement", withWt(${JSON.stringify(implementLaunch)}));
+	if (prequel !== undefined) planReviewLaunch.prequel = prequel.trim();
+	// The revision planner edits plan.md in place through its write tool. Binding a
+	// child output to plan.md would collide with the initial planner's output claim,
+	// while a distinct output path would override the instruction to update plan.md.
+	const planRevisionLaunch: Record<string, unknown> = {
+		agent: "planner",
+		async: false,
+		worktree: false,
+		output: false,
+		outputSchema: PERL_PLAN_LAYERS_SCHEMA,
+	};
+	if (prequel !== undefined) planRevisionLaunch.prequel = prequel.trim();
+	return `const reviewSchema = ${JSON.stringify(PERL_IMPLEMENTATION_REVIEW_SCHEMA)};
+const implementLaunch = ${JSON.stringify(implementLaunch)};
+const planReviewLaunch = ${JSON.stringify(planReviewLaunch)};
+const planRevisionLaunch = ${JSON.stringify(planRevisionLaunch)};
+const normalizeLayers = (raw) => {
+	const seen = new Set();
+	const layers = [];
+	const list = Array.isArray(raw) ? raw : [];
+	for (let index = 0; index < list.length; index++) {
+		const entry = list[index];
+		if (!entry || typeof entry !== "object") continue;
+		const baseKey = String(entry.key || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24) || ("layer-" + (index + 1));
+		let key = baseKey;
+		let attempt = 1;
+		while (seen.has(key)) key = baseKey.slice(0, 18) + "-" + (index + 1) + "-" + (attempt++);
+		seen.add(key);
+		const files = Array.isArray(entry.files) ? entry.files.map((file) => String(file)).filter((file) => file.length > 0) : [];
+		const task = typeof entry.task === "string" && entry.task.trim() ? entry.task.trim() : "Implement the part of plan.md assigned to this layer.";
+		layers.push({ key, files, task });
+	}
+	return layers;
+};
+const layersAreDisjoint = (layers) => {
+	const owners = new Map();
+	for (const layer of layers) {
+		if (layer.files.length === 0) return false;
+		for (const file of layer.files) {
+			const owner = owners.get(file);
+			if (owner && owner !== layer.key) return false;
+			owners.set(file, layer.key);
+		}
+	}
+	return true;
+};
+const planReview = await runs.run("plan-review", withWt(planReviewLaunch));
+const planReviewVerdict = planReview.structuredOutput?.verdict ?? "BLOCK";
+const planReviewFindings = Array.isArray(planReview.structuredOutput?.findings) ? planReview.structuredOutput.findings : [];
+let layers = normalizeLayers(planReview.structuredOutput?.layers);
+let planRevised = false;
+if (planReviewVerdict !== "OK" || planReviewFindings.length > 0) {
+	planRevised = true;
+	const planDetail = planReviewFindings.length > 0 ? "- " + planReviewFindings.join("\\n- ") : String(planReview.output).slice(0, 2000);
+	const planRevisionTask = "Revise plan.md in place to address these plan review findings before implementation:\\n\\n" + planDetail + "\\n\\nKeep the approved direction and scope bounds, update the affected steps, verification, assumptions, and Layers section in plan.md, and do not implement anything. Return the revised execution layers.";
+	const planRevision = await runs.run("plan-revise", withWt({ ...planRevisionLaunch, task: planRevisionTask }));
+	layers = normalizeLayers(planRevision.structuredOutput?.layers);
+}
+let implementationOutput = "";
+let executedLayers = [];
+if (layers.length > 1 && layersAreDisjoint(layers)) {
+	await runs.all(layers.map((layer) => ({ key: "recon-" + layer.key, ...intoWt({ agent: "scout", task: "Read plan.md and write context-" + layer.key + ".md for the worker that will implement layer '" + layer.key + "': " + layer.task + " Owned files: " + layer.files.join(", ") + ". Cover only this layer's files and seams, existing conventions, and verification commands. Do not implement anything.", async: false, output: true, worktree: false }, "context-" + layer.key + ".md") })));
+	const layerImplementations = await runs.all(layers.map((layer) => ({ key: "implement-" + layer.key, ...withWt({ ...implementLaunch, task: "Implement layer '" + layer.key + "' of plan.md, guided by context-" + layer.key + ".md. Layer scope: " + layer.task + " Own only these files: " + layer.files.join(", ") + ". Follow the plan's steps and scope bounds (Now only), do not edit files outside this layer, and return BLOCKED if the work needs a file outside it. Verify with the plan's verification commands and report what you changed, what you verified with which results, and anything BLOCKED." }) })));
+	implementationOutput = layerImplementations.map((result) => result.output).join("\\n\\n");
+	executedLayers = layers.map((layer) => layer.key);
+} else {
+	await runs.run("recon", intoWt({ agent: "scout", task: "Read plan.md and write context.md for the worker that will implement it: the exact files and seams to touch, existing conventions, and the verification commands that already exist. Do not implement anything.", async: false, output: true, worktree: false }, "context.md"));
+	const implementation = await runs.run("implement", withWt(implementLaunch));
+	implementationOutput = implementation.output;
+}
 let verdict = "BLOCK";
 let findings = [];
 let fixRounds = 0;
@@ -284,7 +394,7 @@ for (let round = 1; round <= ${rounds}; round++) {
 		await runs.run("fix-" + round, withWt({ agent: "worker", task: "Fix these review findings from the implementation of plan.md:\\n\\n" + detail + "\\n\\nRe-check each finding against the code before applying it, re-run the plan's verification commands, and report what you changed plus the results.", async: false, worktree: false }));
 	}
 }
-return { phase: "executed", ${resultFields}verdict, fixRounds, findings, implementation: implementation.output };`;
+return { phase: "executed", ${resultFields}planReview: { verdict: planReviewVerdict, findings: planReviewFindings, revised: planRevised }, layers: executedLayers, verdict, fixRounds, findings, implementation: implementationOutput };`;
 }
 
 /** The execute-phase worker launch; `prequel` rides with the child like on the planner. */
@@ -300,13 +410,16 @@ function perlImplementLaunch(prequel: string | undefined): Record<string, unknow
 }
 
 /**
- * perl and perla are one plan ↦ execute ↦ review ↦ loop engine that differs
- * only in where the run stops. `perl` is the unattended lane: with `task` the
- * planner writes plan.md and the same run continues straight into scout,
- * worker, and the bounded review/fix loop. `perla` is the approval lane: with
- * `task` it runs the plan phase only and stops, the operator reviews plan.md
- * between the two calls, and the bare call executes the existing plan.md
- * through scout, worker, and the bounded review/fix loop. All children share
+ * perl and perla are one plan ↦ review ↦ execute ↦ review ↦ loop engine that
+ * differs only in where the run stops. `perl` is the unattended lane: with
+ * `task` the planner writes plan.md and the same run continues straight into
+ * plan review (with a planner revision when needed), scout, worker, and the
+ * bounded review/fix loop. `perla` is the approval lane: with `task` it runs
+ * the plan phase only and stops, the operator reviews plan.md between the two
+ * calls, and the bare call executes the existing plan.md through plan review
+ * (with a planner revision when needed), scout, worker, and the bounded
+ * review/fix loop. Large changes whose plan declares independent, non-overlapping
+ * layers run one scout and one worker per layer. All children share
  * one sibling worktree (`.pi-perl-<repo>[-<slug>]` on `perl/work[-<slug>]`)
  * when the workflow cwd is a git repository, otherwise they share the plain
  * cwd. The optional `slug` names a lane so concurrent runs in the same repo
@@ -350,12 +463,12 @@ function resolvePerlResource(name: "perl" | "perla", gate: "auto" | "manual") {
 			}
 			return {
 				script: `${perlWorktreePreamble(setupCommand)}${planSetup} const planned = (await runs.run("planner", intoWt(launch, "plan.md"))).output;
-${perlExecuteScript(rounds, branch, perlImplementLaunch(prequel), `plan: planPath, worktree: worktree || null, branch: ${JSON.stringify(branch)}, summary: planned, `)}`,
+${perlExecuteScript(rounds, prequel, perlImplementLaunch(prequel), `plan: planPath, worktree: worktree || null, branch: ${JSON.stringify(branch)}, summary: planned, `)}`,
 				hostCommands,
 			};
 		}
 		return {
-			script: `${perlWorktreePreamble(setupCommand)}${perlExecuteScript(rounds, branch, perlImplementLaunch(prequel), `plan: "plan.md", worktree: worktree || null, branch: ${JSON.stringify(branch)}, `)}`,
+			script: `${perlWorktreePreamble(setupCommand)}${perlExecuteScript(rounds, prequel, perlImplementLaunch(prequel), `plan: "plan.md", worktree: worktree || null, branch: ${JSON.stringify(branch)}, `)}`,
 			hostCommands,
 		};
 	};

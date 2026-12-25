@@ -53,6 +53,7 @@ interface AgentConfig {
 	systemPrompt?: string;
 	model?: string;
 	fallbackModels?: string[];
+	runner?: { type?: string };
 	tools?: string[];
 	extensions?: string[];
 	subagentOnlyExtensions?: string[];
@@ -72,10 +73,17 @@ interface AgentConfig {
 	mcpDirectTools?: string[];
 }
 
+const DEFAULT_TEST_MODEL = "mock/test-model";
+
+function usesExternalRunner(overrides: Partial<AgentConfig>): boolean {
+	return overrides.runner?.type === "external-cli" || overrides.runner?.type === "external-job";
+}
+
 export function makeAgentConfigs(names: string[]): AgentConfig[] {
 	return names.map((name) => ({
 		name,
 		description: `Test agent: ${name}`,
+		model: DEFAULT_TEST_MODEL,
 		systemPrompt: "",
 		systemPromptMode: "replace",
 		inheritGlobalContext: false,
@@ -88,6 +96,8 @@ export function makeAgent(name: string, overrides: Partial<AgentConfig> = {}): A
 	return {
 		name,
 		description: `Test agent: ${name}`,
+		// External runners resolve their own model and stay model-less to prove gate exclusion.
+		...(usesExternalRunner(overrides) ? {} : { model: DEFAULT_TEST_MODEL }),
 		systemPrompt: "",
 		systemPromptMode: "replace",
 		inheritGlobalContext: false,

@@ -4,6 +4,10 @@
 
 Settings-level keys (`subagents.defaultModel`, `defaultProvider`, `defaultThinking`, `defaultExtensions`, `agentOverrides`, `machines`, `agentScanDirs`, `agentExcludeDirs`, `modelScope`, `disableThinking`, `disableBuiltins`) live in Pi settings files, not this config file. `modelScope.agents.<name>` adds per-agent restrictions, and `allow: ["inherit"]` permits the current parent model. See [models.md](models.md) and [agents.md](agents.md).
 
+## Subagent model onboarding
+
+Model readiness for the launch gate and `/subagents-onboarding` is derived from effective agent discovery: agent frontmatter `model`, `subagents.agentOverrides.<name>.model`, `subagents.agentOverridesByProvider.<provider>.<name>.model`, or an applied `subagents.defaultModel`. The literal `"inherit"` is an explicit choice that pins the parent session model; an unset model does not count as configured. Onboarding persists picks through those settings keys (or custom-agent frontmatter). There is no `config.json` option, dismissal marker, or other persistent onboarding state. See [models.md](models.md#setup-readiness-and-onboarding).
+
 ## Project root resolution (settings)
 
 By default, project settings resolve from the nearest parent directory that contains `.pi` or `.agents`, preserving existing nested-project behavior. Discovery stops at the user home directory, including when the home is reached through a filesystem alias such as a symlink or Windows junction, so home-level `.pi` and `.agents` remain user configuration rather than project configuration. In monorepos or git worktrees where an incidental nested `.pi` directory should not shadow the repository-level config, set this in the repository root `.pi/settings.json`:

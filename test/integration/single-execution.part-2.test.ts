@@ -1315,7 +1315,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 	it("retains inherited and disabled discovered schemas across definition changes", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		const agentPath = path.join(tempDir, ".pi", "agents", "typed.md");
 		fs.mkdirSync(path.dirname(agentPath), { recursive: true });
-		const definition = (required: string) => `---\nname: typed\ndescription: Typed output\noutputSchema: {"type":"object","required":["${required}"]}\n---\nReturn data.\n`;
+		const definition = (required: string) => `---\nname: typed\ndescription: Typed output\nmodel: mock/test-model\noutputSchema: {"type":"object","required":["${required}"]}\n---\nReturn data.\n`;
 		fs.writeFileSync(agentPath, definition("ok"));
 		const structuredEvents = [
 			{ type: "tool_execution_start", toolName: "structured_output", args: { value: { ok: true } } },
@@ -1695,7 +1695,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 	it("enforces a discovered agent outputSchema and lets false opt out", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		const agentDir = path.join(tempDir, ".pi", "agents");
 		fs.mkdirSync(agentDir, { recursive: true });
-		fs.writeFileSync(path.join(agentDir, "typed.md"), `---\nname: typed\ndescription: Typed output\noutputSchema: {"type":"object","required":["ok"]}\n---\nReturn data.\n`);
+		fs.writeFileSync(path.join(agentDir, "typed.md"), `---\nname: typed\ndescription: Typed output\nmodel: mock/test-model\noutputSchema: {"type":"object","required":["ok"]}\n---\nReturn data.\n`);
 		const executor = makeExecutor(discoverAgents(tempDir, "project").agents);
 		mockPi.onCall({ output: "ordinary prose" });
 		const inherited = await executor.execute("schema-default", { agent: "typed", task: "Return data", acceptance: false, artifacts: false }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
@@ -3029,7 +3029,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		const reviewer = discoverAgents(tempDir, "project").agents.find((agent) => agent.name === "reviewer");
 		assert.ok(reviewer, "expected bundled reviewer");
 		assert.equal(reviewer.defaultReads, undefined);
-		const executor = makeExecutor([reviewer]);
+		const executor = makeExecutor([{ ...reviewer, model: "mock/test-model" }]);
 
 		await executor.execute(
 			"single-reviewer-without-chain-artifacts",

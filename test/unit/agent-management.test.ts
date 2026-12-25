@@ -1187,7 +1187,7 @@ Drive the failing test first.
 				},
 			} as never, `refresh-worker ${action}`);
 			assert.deepEqual(choices, action === "model"
-				? ["Default / inherit session model", "custom/fresh", "custom/added"]
+				? ["inherit", "Clear model setting", "custom/fresh", "custom/added"]
 				: ["Default / inherit session thinking", "off", "high", "max"]);
 			assert.deepEqual(warnings, []);
 		});
@@ -1278,7 +1278,7 @@ Drive the failing test first.
 					notify: (message: string, level: string) => notices.push([message, level]),
 				},
 			} as never, "refresh-worker model");
-			assert.deepEqual(choices, ["Default / inherit session model", "custom/cached"]);
+			assert.deepEqual(choices, ["inherit", "Clear model setting", "custom/cached"]);
 			assert.equal(notices.length, 1);
 			assert.equal(notices[0]?.[1], "warning");
 			assert.match(notices[0]![0], outcome === "returned error" ? /custom.*catalog failed/ : outcome === "aborted" ? /timed out/ : /refresh failed/);
@@ -1409,7 +1409,7 @@ Base prompt.
 				hasUI: true,
 				modelRegistry: { getAvailable: () => [{ provider: "anthropic", id: "claude-new" }] },
 				ui: {
-					select: async () => "Default / inherit session model",
+					select: async () => "Clear model setting",
 					notify: (message: string) => notified.push(message),
 				},
 			} as never,

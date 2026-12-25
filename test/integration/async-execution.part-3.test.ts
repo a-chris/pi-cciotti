@@ -672,7 +672,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 	it("background execution inherits a discovered agent outputSchema", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
 		const agentDir = path.join(tempDir, ".pi", "agents");
 		fs.mkdirSync(agentDir, { recursive: true });
-		fs.writeFileSync(path.join(agentDir, "typed.md"), `---\nname: typed\ndescription: Typed output\noutputSchema: {"type":"object","required":["ok"]}\n---\nReturn data.\n`);
+		fs.writeFileSync(path.join(agentDir, "typed.md"), `---\nname: typed\ndescription: Typed output\nmodel: mock/test-model\noutputSchema: {"type":"object","required":["ok"]}\n---\nReturn data.\n`);
 		const agents = discoverAgents(tempDir, "project").agents;
 		const executor = makeAsyncExecutor(agents);
 		const id = `async-schema-default-${Date.now().toString(36)}`;
@@ -687,7 +687,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 	it("workflow acceptance uses inherited schemas and rejects a false opt-out", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
 		const agentDir = path.join(tempDir, ".pi", "agents");
 		fs.mkdirSync(agentDir, { recursive: true });
-		fs.writeFileSync(path.join(agentDir, "typed.md"), `---\nname: typed\ndescription: Typed output\noutputSchema: {"type":"object","required":["ok"]}\n---\nReturn data.\n`);
+		fs.writeFileSync(path.join(agentDir, "typed.md"), `---\nname: typed\ndescription: Typed output\nmodel: mock/test-model\noutputSchema: {"type":"object","required":["ok"]}\n---\nReturn data.\n`);
 		const executor = makeAsyncExecutor(discoverAgents(tempDir, "project").agents);
 		mockPi.onCall({ output: "ordinary prose" });
 		const inherited = await executor.execute("workflow-schema-default", {
@@ -851,7 +851,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 			tempArtifactsDir: tempDir,
 			getSubagentSessionRoot: () => path.join(tempDir, "sessions"),
 			expandTilde: (p: string) => p,
-			discoverAgents: () => ({ agents: [makeAgent("worker")] }),
+			discoverAgents: () => ({ agents: [makeAgent("worker", { model: "inherit" })] }),
 		});
 		const initialCtx = makeMinimalCtx(tempDir);
 		initialCtx.sessionManager.getSessionId = () => "session-continued";
@@ -894,7 +894,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 			tempArtifactsDir: tempDir,
 			getSubagentSessionRoot: () => path.join(tempDir, "sessions"),
 			expandTilde: (p: string) => p,
-			discoverAgents: () => ({ agents: [makeAgent("worker")] }),
+			discoverAgents: () => ({ agents: [makeAgent("worker", { model: "inherit" })] }),
 		});
 		const context = makeMinimalCtx(tempDir);
 		context.sessionManager.getSessionId = () => "session-workflow-parent-model";
@@ -920,14 +920,14 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		assert.equal(inheritedArgs[inheritedArgs.indexOf("--model") + 1], "router/openai-personal");
 	});
 
-	it("background single runs inherit the parent session model when no model is set", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+	it("background single runs inherit the parent session model when the model is inherit", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({ output: "Done asynchronously" });
 
 		const id = `async-single-parent-model-${Date.now().toString(36)}`;
 		executeAsyncSingle(id, {
 			agent: "worker",
 			task: "Do work",
-			agentConfig: makeAgent("worker"),
+			agentConfig: makeAgent("worker", { model: "inherit" }),
 			ctx: {
 				pi: { events: { emit() {} } },
 				cwd: tempDir,
@@ -1076,7 +1076,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 				openSession: () => ({ createBranchedSession: () => forkedSessionFile }),
 			},
 		};
-		const launch = await makeAsyncExecutor([makeAgent("worker")]).execute(
+		const launch = await makeAsyncExecutor([makeAgent("worker", { model: "inherit" })]).execute(
 			"forked-parent-model",
 			{ agent: "worker", task: "Do work", async: true, context: "fork" },
 			new AbortController().signal,

@@ -21,6 +21,8 @@ import { keyText, type ExtensionAPI, type ExtensionContext, type ToolDefinition 
 import { Box, Container, Spacer, Text, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 import { clearAgentDiscoveryCache, discoverAgentSnapshot, discoverAgents, type AgentConfig, type AgentScope } from "../agents/agents.ts";
 import { appendAdvertisedAgentPrompt, buildAdvertisedAgentPrompt } from "../agents/advertised-agent-prompt.ts";
+import { collectEffectiveAgents, findAgentsMissingModel } from "../agents/model-readiness.ts";
+import { runSubagentsOnboarding } from "../slash/subagents-onboarding.ts";
 import { clearRuntimeAgentsForPi, listRuntimeAgentConfigs, mergeRuntimeAgents } from "../agents/runtime-agent-registry.ts";
 import { registerRuntimeAgentEventListener } from "../agents/runtime-agent-events.ts";
 import { ensureAccessibleDir } from "../shared/accessible-dir.ts";
@@ -940,6 +942,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 
 	const resetSessionState = (ctx: ExtensionContext, recovering: boolean, previousSessionFile?: string) => {
 		state.widgetsSuspended = false;
+		state.subagentsOnboardingDismissed = false;
 		state.baseCwd = ctx.cwd;
 		goalTurnId = 0;
 		const previousRuntimeSessionId = state.currentSessionId;
@@ -1163,8 +1166,29 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		}
 	});
 
-	pi.on("session_start", (_event, ctx) => {
+	pi.on("session_start", (event, ctx) => {
 		advertisedContext = { cwd: ctx.cwd, model: ctx.model };
 		refreshAdvertisedAgents();
+		// Cheap guards only: Pi awaits session_start during session binding, so discovery and any
+		// interactive wizard run after this handler returns. Print/JSON/RPC sessions never auto-open.
+		if (ctx.mode !== "tui" || event.reason === "reload" || state.subagentsOnboardingDismissed) return;
+		setTimeout(() => {
+			void (async () => {
+				// Session switched while the timer was pending: the captured context is stale.
+				if (state.lastUiContext !== ctx) return;
+				try {
+					const missing = findAgentsMissingModel(collectEffectiveAgents(pi, ctx.cwd, ctx.model?.provider));
+					if (missing.length === 0) return;
+					await runSubagentsOnboarding(pi, ctx, {
+						onDismiss: () => {
+							if (state.lastUiContext === ctx) state.subagentsOnboardingDismissed = true;
+						},
+					});
+				} catch (error) {
+					if (isStaleExtensionContextError(error)) return;
+					console.error("Failed to open subagent model onboarding:", error);
+				}
+			})();
+		}, 0);
 	});
 }

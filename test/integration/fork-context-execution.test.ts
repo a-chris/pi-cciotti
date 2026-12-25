@@ -148,7 +148,13 @@ describe("fork context execution wiring", { skip: !available ? "subagent executo
 			tempArtifactsDir: tempDir,
 			getSubagentSessionRoot: () => tempDir,
 			expandTilde: (p: string) => p,
-			discoverAgents: discoverAgentsImpl,
+			discoverAgents: (cwd: string, scope: "user" | "project" | "both", preferredModelProvider?: string) => {
+				const discovered = discoverAgentsImpl(cwd, scope, preferredModelProvider);
+				return {
+					...discovered,
+					agents: discovered.agents.map((agent) => agent.model === undefined ? { ...agent, model: "mock/test-model" } : agent),
+				};
+			},
 		}), { eventsApi });
 	}
 
@@ -774,7 +780,7 @@ describe("fork context execution wiring", { skip: !available ? "subagent executo
 			leafId: "leaf-123",
 		});
 		const executor = makeExecutorWithDiscoverAgents(() => ({
-			agents: [{ name: "worker", description: "Worker", defaultContext: "fork" }],
+			agents: [{ name: "worker", description: "Worker", defaultContext: "fork", model: "inherit" }],
 			projectAgentsDir: null,
 		}));
 		const ctx = {

@@ -383,7 +383,8 @@ describe("native subagent fleet", () => {
 		);
 		try {
 			const initialRender = component.render(100).join("\n");
-			assert.match(initialRender, new RegExp(`Task: ${sentinel}`));
+			assert.match(initialRender, /Initial message/);
+			assert.match(initialRender, new RegExp(sentinel));
 			assert.match(initialRender, /Prompt audit: 2 live · 3 views · p opens/);
 			component.handleInput("p");
 			assert.doesNotMatch(component.render(100).join("\n"), /Prompt text hidden|Enter reveal|r hide/);
@@ -1143,7 +1144,9 @@ describe("native subagent fleet", () => {
 				state: "complete",
 				output: "RAW FALLBACK SHOULD NOT RENDER",
 				transcript: [
-					{ recordType: "message", sourceEventType: "initial_prompt", role: "user", text: "injected task" },
+					{ recordType: "message", sourceEventType: "initial_prompt", role: "user", text: "[prompt redacted]; live Prompt Audit only." },
+					{ recordType: "message", sourceEventType: "message_end", role: "system", text: "system preamble" },
+					{ recordType: "message", sourceEventType: "message_end", role: "user", text: "injected task" },
 					{ recordType: "tool_start", toolName: "read", argsPreview: "src/tui/fleet.ts" },
 					{ recordType: "tool_end", toolName: "read" },
 					{ recordType: "message", role: "toolResult", text: "very large tool payload", message: { toolName: "read", isError: false } },
@@ -1182,6 +1185,8 @@ describe("native subagent fleet", () => {
 				for (let page = 0; page < 4; page++) component.handleInput("\x1b[5~");
 				lines = component.render(100);
 				assert.ok(lines.some((line) => line.includes("Conversation") && line.includes("assistant response")), "the conversation header should remain pinned while scrolling");
+				assert.ok(lines.some((line) => line.includes("Initial message")), "the initial message label should remain pinned while scrolling");
+				assert.ok(lines.some((line) => line.includes("injected task")), "the initial message should remain pinned at the top while scrolling");
 				assert.ok(lines.some((line) => line.includes("✓ read") && line.includes("src/tui/fleet.ts")), "page up should reveal compact tool activity");
 				assert.ok(lines.some((line) => line.includes("Assistant") && line.includes("test-model")), "page up should reveal the rendered assistant message header");
 				for (const renderWidth of [60, 80, 100]) {
@@ -1189,6 +1194,180 @@ describe("native subagent fleet", () => {
 						assert.ok(visibleWidth(line) <= renderWidth, `line exceeded ${renderWidth} columns: ${line}`);
 					}
 				}
+			} finally {
+				component.dispose();
+			}
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps a long initial message pinned and capped while the transcript scrolls", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fleet-initial-message-"));
+		try {
+			const initial = Array.from({ length: 30 }, (_, index) => `initial-only-line-${index} with enough words to wrap onto its own rendered row`).join("\n");
+			const longResponse = Array.from({ length: 40 }, (_, index) => `detail ${index}`).join("\n");
+			writeAsyncRun(root, {
+				id: "async-initial",
+				state: "complete",
+				transcript: [
+					{ recordType: "message", sourceEventType: "initial_prompt", role: "user", text: "[prompt redacted]; live Prompt Audit only." },
+					{ recordType: "message", sourceEventType: "message_end", role: "system", text: "system preamble" },
+					{ recordType: "message", sourceEventType: "message_end", role: "user", text: initial },
+					{ recordType: "message", role: "assistant", model: "test-model", text: longResponse },
+				],
+			});
+			const state = stateForTest();
+			state.baseCwd = root;
+			const component = new SubagentFleetComponent(
+				{ terminal: { rows: 32, columns: 100 }, requestRender() {} } as never,
+				theme as never,
+				state,
+				() => {},
+				{ asyncDirRoot: root, resultsDir: path.join(root, "results"), refreshMs: 60_000, markdownTheme },
+			);
+			try {
+				let lines = component.render(100);
+				assert.ok(lines.some((line) => line.includes("Initial message")), "initial message header should render");
+				assert.ok(lines.some((line) => line.includes("initial-only-line-0")), "the start of the initial message should render");
+				assert.ok(!lines.some((line) => line.includes("initial-only-line-29")), "the pinned initial message should be capped");
+				for (let page = 0; page < 4; page++) component.handleInput("\x1b[5~");
+				lines = component.render(100);
+				assert.ok(lines.some((line) => line.includes("Initial message")), "initial message label should stay pinned after scrolling");
+				assert.ok(lines.some((line) => line.includes("initial-only-line-0")), "initial message should stay pinned after scrolling");
+				for (const line of lines) assert.ok(visibleWidth(line) <= 100, `line exceeded 100 columns: ${line}`);
+			} finally {
+				component.dispose();
+			}
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("opens the full initial message with i, scrolls it, and returns with Esc and i", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fleet-initial-full-"));
+		try {
+			const initial = Array.from({ length: 30 }, (_, index) => `initial-only-line-${index} with enough words to wrap onto its own rendered row`).join("\n");
+			const longResponse = Array.from({ length: 40 }, (_, index) => `detail ${index}`).join("\n");
+			writeAsyncRun(root, {
+				id: "async-initial-full",
+				state: "complete",
+				transcript: [
+					{ recordType: "message", sourceEventType: "initial_prompt", role: "user", text: "[prompt redacted]; live Prompt Audit only." },
+					{ recordType: "message", sourceEventType: "message_end", role: "system", text: "system preamble" },
+					{ recordType: "message", sourceEventType: "message_end", role: "user", text: initial },
+					{ recordType: "message", role: "assistant", model: "test-model", text: longResponse },
+				],
+			});
+			const state = stateForTest();
+			state.baseCwd = root;
+			const component = new SubagentFleetComponent(
+				{ terminal: { rows: 32, columns: 100 }, requestRender() {} } as never,
+				theme as never,
+				state,
+				() => {},
+				{ asyncDirRoot: root, resultsDir: path.join(root, "results"), refreshMs: 60_000, markdownTheme },
+			);
+			try {
+				let lines = component.render(100);
+				assert.ok(lines.some((line) => line.includes("(i for full)")), "the truncated pinned header should hint at the full view");
+				assert.ok(!lines.some((line) => line.includes("initial-only-line-29")), "the pinned header should stay capped before opening");
+				component.handleInput("i");
+				lines = component.render(100);
+				assert.ok(lines.some((line) => line.includes("Esc or i returns")), "the full initial message view should render");
+				assert.ok(lines.some((line) => line.includes("initial-only-line-0")), "the full view should start at the beginning of the initial message");
+				assert.ok(!lines.some((line) => line.includes("Conversation")), "the full view should replace the conversation detail");
+				for (let page = 0; page < 3; page++) component.handleInput("\x1b[6~");
+				lines = component.render(100);
+				assert.ok(lines.some((line) => line.includes("initial-only-line-29")), "paging down should reveal the end of the full initial message");
+				component.handleInput("\x1b");
+				lines = component.render(100);
+				assert.ok(lines.some((line) => line.includes("Conversation")), "Esc should return to the conversation");
+				assert.ok(lines.some((line) => line.includes("initial-only-line-0")), "the pinned header should be back after returning");
+				assert.ok(!lines.some((line) => line.includes("initial-only-line-29")), "the pinned header should be capped again after returning");
+				component.handleInput("i");
+				assert.ok(component.render(100).some((line) => line.includes("Esc or i returns")), "i should reopen the full view");
+				component.handleInput("i");
+				assert.ok(component.render(100).some((line) => line.includes("Conversation")), "i should toggle back to the conversation");
+			} finally {
+				component.dispose();
+			}
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("reports when no initial message is available for the i full view", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fleet-initial-none-"));
+		try {
+			writeAsyncRun(root, {
+				id: "async-no-initial",
+				state: "complete",
+				transcript: [
+					{ recordType: "message", sourceEventType: "message_end", role: "system", text: "system preamble" },
+					{ recordType: "message", role: "assistant", model: "test-model", text: "answer first" },
+				],
+			});
+			const state = stateForTest();
+			state.baseCwd = root;
+			const component = new SubagentFleetComponent(
+				{ terminal: { rows: 32, columns: 100 }, requestRender() {} } as never,
+				theme as never,
+				state,
+				() => {},
+				{ asyncDirRoot: root, resultsDir: path.join(root, "results"), refreshMs: 60_000, markdownTheme },
+			);
+			try {
+				component.render(100);
+				component.handleInput("i");
+				const lines = component.render(100);
+				assert.ok(lines.some((line) => line.includes("No initial message available")), "pressing i without an initial message should say so");
+				assert.ok(lines.some((line) => line.includes("Conversation")), "the conversation should remain visible");
+			} finally {
+				component.dispose();
+			}
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("shows the initial message pinned when navigating down to a running async child", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fleet-initial-running-"));
+		try {
+			writeAsyncRun(root, {
+				id: "async-first",
+				state: "running",
+				transcript: [
+					{ recordType: "message", sourceEventType: "initial_prompt", role: "user", text: "[prompt redacted]; live Prompt Audit only." },
+					{ recordType: "message", sourceEventType: "message_end", role: "system", text: "system preamble" },
+					{ recordType: "message", sourceEventType: "message_end", role: "user", text: "Task: first running task" },
+					{ recordType: "message", role: "assistant", model: "test-model", text: "first response" },
+				],
+			});
+			writeAsyncRun(root, {
+				id: "async-second",
+				state: "running",
+				transcript: [
+					{ recordType: "message", sourceEventType: "initial_prompt", role: "user", text: "[prompt redacted]; live Prompt Audit only." },
+					{ recordType: "message", sourceEventType: "message_end", role: "system", text: "system preamble" },
+					{ recordType: "message", sourceEventType: "message_end", role: "user", text: "Task: second running task" },
+					{ recordType: "message", role: "assistant", model: "test-model", text: "second response" },
+				],
+			});
+			const state = stateForTest();
+			state.baseCwd = root;
+			const component = new SubagentFleetComponent(
+				{ terminal: { rows: 32, columns: 100 }, requestRender() {} } as never,
+				theme as never,
+				state,
+				() => {},
+				{ asyncDirRoot: root, resultsDir: path.join(root, "results"), refreshMs: 60_000, markdownTheme },
+			);
+			try {
+				component.handleInput("\x1b[B");
+				const lines = component.render(100);
+				assert.ok(lines.some((line) => line.includes("Initial message")), "initial message header should render for the selected running child");
+				assert.ok(lines.some((line) => line.includes("second running task")), "the selected running child's initial message should render");
 			} finally {
 				component.dispose();
 			}

@@ -19,6 +19,7 @@ import { contextModeBadge, contextModeLabel } from "../runs/shared/context-mode.
 import { FLEET_STATUS_WIDGET_KEY } from "./fleet-status.ts";
 import { readFleetTranscript, renderFleetTranscript, type FleetTranscript } from "./fleet-transcript.ts";
 import { handleInspectorAction } from "../inspectors/actions.ts";
+import { safeTerminalText as safeDisplayText } from "../shared/display-text.ts";
 import type { InspectorPlugin } from "../inspectors/types.ts";
 import { getLivePromptAudit, type LivePromptAudit, type PromptAuditView } from "../runs/foreground/prompt-audit.ts";
 
@@ -28,7 +29,8 @@ const MAX_RECENT_ASYNC_RUNS = 20;
 const MAX_FLEET_HISTORY_CANDIDATES = 100;
 const TRANSCRIPT_LINES = 200;
 const OUTPUT_TAIL_BYTES = 64 * 1024;
-const PROMPT_AUDIT_SUMMARY_WIDTH = 160;
+const INITIAL_MESSAGE_HEADER_MAX_LINES = 6;
+const INITIAL_MESSAGE_HEADER_MAX_CHARS = 1800;
 
 export const DEFAULT_FLEET_KEYBINDINGS: Record<FleetKeybindingAction, string[]> = {
 	close: ["escape", "ctrl+c", "q"],
@@ -366,16 +368,25 @@ function promptAuditString(value: unknown): string | undefined {
 	return typeof value === "string" ? value : undefined;
 }
 
-function authoredPromptSummary(text: unknown): string | undefined {
-	if (typeof text !== "string") return undefined;
-	const summary = text.replace(/\s+/g, " ").trim();
-	return summary ? truncateToWidth(summary, PROMPT_AUDIT_SUMMARY_WIDTH, "…") : undefined;
-}
-
-function foregroundAuthoredPromptSummary(item: Extract<FleetItem, { kind: "foreground-active" }>, state: SubagentState): string | undefined {
+function foregroundAuthoredTask(item: Extract<FleetItem, { kind: "foreground-active" }>, state: SubagentState): string | undefined {
 	if (!state.currentSessionId || item.control.sessionId !== state.currentSessionId) return undefined;
 	const prompt = getLivePromptAudit(item.control, item.index ?? 0);
-	return prompt ? authoredPromptSummary(prompt.authoredTask) : undefined;
+	if (typeof prompt?.authoredTask !== "string" || !prompt.authoredTask.trim()) return undefined;
+	return prompt.authoredTask;
+}
+
+/** Sticky initial-message block for the detail header. Bounded so a long injected prompt cannot eat the viewport; the full text opens with `i` (see initialMessageDetail). */
+function initialMessageHeaderLines(text: string, width: number, theme: Theme): string[] {
+	const safe = safeDisplayText(text.trim());
+	if (!safe) return [];
+	const charClipped = safe.length > INITIAL_MESSAGE_HEADER_MAX_CHARS;
+	const clipped = charClipped ? `${safe.slice(0, INITIAL_MESSAGE_HEADER_MAX_CHARS).trimEnd()}…` : safe;
+	const wrapped = clipped.split(/\r?\n/).flatMap((line) => wrapTextWithAnsi(theme.fg("muted", line), Math.max(1, width - 2)));
+	const visible = wrapped.slice(0, INITIAL_MESSAGE_HEADER_MAX_LINES);
+	if ((charClipped || wrapped.length > INITIAL_MESSAGE_HEADER_MAX_LINES) && visible.length > 0) {
+		visible[visible.length - 1] = truncateToWidth(`${visible.at(-1)}… ${theme.fg("accent", "(i for full)")}`, Math.max(1, width - 2));
+	}
+	return [theme.fg("accent", "Initial message"), ...visible.map((line) => `  ${line}`)];
 }
 
 function promptAuditText(prompt: LivePromptAudit, view: PromptAuditView): string | undefined {
@@ -399,7 +410,6 @@ function foregroundActiveDetail(item: Extract<FleetItem, { kind: "foreground-act
 	const live = item.activeChild ?? control;
 	const modelThinking = formatModelThinking(live.model, live.thinking);
 	const promptAuditCount = foregroundPromptAuditCount(item, state);
-	const promptSummary = foregroundAuthoredPromptSummary(item, state);
 	const lines = [
 		`Run: ${item.runId}`,
 		"Source: foreground",
@@ -410,8 +420,7 @@ function foregroundActiveDetail(item: Extract<FleetItem, { kind: "foreground-act
 		control.supersededByRunId ? `Superseded by: ${control.supersededByRunId}` : undefined,
 		item.index !== undefined ? `Child: ${item.index} (${item.agent})` : `Agent: ${item.agent}`,
 		modelThinking ? `Model: ${modelThinking}` : undefined,
-		promptSummary ? `Task: ${promptSummary}` : undefined,
-		`Started: ${new Date(live.startedAt).toISOString()}`,
+		`Started: ${new Date(live.startedAt).toISOString()}`, 
 		live.currentTool ? `Current tool: ${live.currentTool}${live.currentPath ? ` · ${shortenPath(live.currentPath)}` : ""}` : undefined,
 		live.turnCount !== undefined ? `Turns: ${live.turnCount}` : undefined,
 		live.toolCount !== undefined ? `Tools: ${live.toolCount}` : undefined,
@@ -740,7 +749,7 @@ function itemStats(item: FleetItem): string[] {
 	].filter((value): value is string => Boolean(value));
 }
 
-function structuredHeader(item: FleetItem, width: number, theme: Theme, conversationState: string, promptSummary?: string): string[] {
+function structuredHeader(item: FleetItem, width: number, theme: Theme, conversationState: string, initialMessage?: string): string[] {
 	const lines: string[] = [];
 	lines.push(rightAligned(` ${statusGlyph(item, theme)} ${theme.bold(item.agent)}`, theme.fg("dim", item.state), width));
 	const child = "index" in item && item.index !== undefined ? ` · child ${item.index + 1}` : "";
@@ -749,7 +758,7 @@ function structuredHeader(item: FleetItem, width: number, theme: Theme, conversa
 	lines.push(`  ${theme.fg("dim", identity)}`);
 	const stats = itemStats(item);
 	if (stats.length) lines.push(`  ${theme.fg("muted", stats.join(" · "))}`);
-	if (promptSummary) lines.push(`  ${theme.fg("muted", `Task: ${promptSummary}`)}`);
+	if (initialMessage) lines.push(...initialMessageHeaderLines(initialMessage, width, theme));
 	lines.push(`${theme.fg("accent", "Conversation")} ${theme.fg("dim", `· ${conversationState}`)}`);
 	return lines.map((line) => truncateToWidth(line, width));
 }
@@ -799,6 +808,9 @@ export class SubagentFleetComponent implements Component {
 	private bodyHeight = 8;
 	private expandedTools = false;
 	private promptAuditOpen = false;
+	private initialMessageOpen = false;
+	/** Initial-message text resolved for the selected child during the last render; gates the `i` full view. */
+	private lastInitialMessage: string | undefined;
 	private promptAuditView: PromptAuditView = "authored";
 	private actionNotice: FleetActionResult | undefined;
 	private steerDraft: string | undefined;
@@ -1095,6 +1107,19 @@ export class SubagentFleetComponent implements Component {
 			if (matchesFleetAction(data, this.keybindings, "pageDown")) return this.scrollDetail(this.detailViewportHeight);
 			return;
 		}
+		if (this.initialMessageOpen) {
+			if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c") || data === "i") {
+				this.initialMessageOpen = false;
+				this.detailAutoFollow = true;
+				this.tui.requestRender();
+				return;
+			}
+			if (matchesFleetAction(data, this.keybindings, "scrollUp")) return this.scrollDetail(-1);
+			if (matchesFleetAction(data, this.keybindings, "scrollDown")) return this.scrollDetail(1);
+			if (matchesFleetAction(data, this.keybindings, "pageUp")) return this.scrollDetail(-this.detailViewportHeight);
+			if (matchesFleetAction(data, this.keybindings, "pageDown")) return this.scrollDetail(this.detailViewportHeight);
+			return;
+		}
 		if (this.steerDraft !== undefined) {
 			if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
 				this.resetActionInput();
@@ -1165,6 +1190,17 @@ export class SubagentFleetComponent implements Component {
 			this.transcriptCache = undefined;
 			this.refresh();
 			this.tui.requestRender();
+			return;
+		}
+		if (data === "i") {
+			if (!this.lastInitialMessage) this.setActionNotice({ text: "No initial message available for the selected child.", isError: true });
+			else {
+				this.initialMessageOpen = true;
+				this.detailScroll = 0;
+				this.detailAutoFollow = false;
+				this.actionNotice = undefined;
+				this.tui.requestRender();
+			}
 			return;
 		}
 		if (data === "p") {
@@ -1250,6 +1286,18 @@ export class SubagentFleetComponent implements Component {
 		return { transcript, body: [...body] };
 	}
 
+	/** Full initial message in a takeover view (opened with `i`), mirroring promptAuditDetail: the detail pane is replaced until Esc/i, scrollable with the usual detail keys. */
+	private initialMessageDetail(text: string, width: number): FleetDetailSections {
+		const safe = safeDisplayText(text.trim());
+		const lines = [
+			this.theme.bold("Initial message"),
+			this.theme.fg("dim", "Esc or i returns · J/K PgUp/PgDn scroll"),
+			"",
+			...safe.split(/\r?\n/).flatMap((line) => wrapTextWithAnsi(line, Math.max(1, width - 2)).map((wrapped) => `  ${wrapped}`)),
+		];
+		return { header: [], body: this.withActionLines(lines.map((line) => truncateToWidth(line, width))) };
+	}
+
 	private promptAuditDetail(width: number): FleetDetailSections {
 		const selected = this.snapshot.items[this.selected];
 		const prompt = this.selectedPromptAudit();
@@ -1281,11 +1329,16 @@ export class SubagentFleetComponent implements Component {
 		if (this.promptAuditOpen) return this.promptAuditDetail(width);
 		const selected = this.snapshot.items[this.selected];
 		let transcriptWarning: string | undefined;
+		let initialMessage: string | undefined;
 		if (selected) {
 			const target = transcriptTarget(selected, this.state);
 			if (target) {
 				const { transcript, body } = this.renderedTranscript(target, width);
 				transcriptWarning = transcript.warning;
+				// A recorded session file is the only source whose first user message may be inherited
+				// fork history rather than this child's own initial prompt (trustedFiles marks that source).
+				const fromForkedSession = Boolean(target.trustedFiles?.length) && itemContext(selected) === "[fork]";
+				initialMessage = !fromForkedSession ? transcript.initialMessage : undefined;
 				if (transcript.events.length > 0) {
 					if (this.snapshot.error) body.unshift(this.theme.fg("warning", `Fleet scan warning: ${this.snapshot.error}`), "");
 					const latest = transcript.events.at(-1);
@@ -1296,8 +1349,11 @@ export class SubagentFleetComponent implements Component {
 							: latest?.kind === "tool"
 								? `${latest.name} · ${latest.status}`
 								: "activity";
-					const promptSummary = selected.kind === "foreground-active" ? foregroundAuthoredPromptSummary(selected, this.state) : undefined;
-					return { header: structuredHeader(selected, width, this.theme, conversationState, promptSummary), body: this.withActionLines(body) };
+					const liveInitial = selected.kind === "foreground-active" ? foregroundAuthoredTask(selected, this.state) : undefined;
+					const resolvedInitial = liveInitial ?? initialMessage;
+					this.lastInitialMessage = resolvedInitial;
+					if (this.initialMessageOpen && resolvedInitial) return this.initialMessageDetail(resolvedInitial, width);
+					return { header: structuredHeader(selected, width, this.theme, conversationState, resolvedInitial), body: this.withActionLines(body) };
 				}
 			}
 		}
@@ -1318,7 +1374,11 @@ export class SubagentFleetComponent implements Component {
 			const wrapped = wrapTextWithAnsi(styled, Math.max(1, width));
 			lines.push(...(wrapped.length ? wrapped : [""]));
 		}
-		return { header: [], body: this.withActionLines(lines) };
+		const liveInitial = selected?.kind === "foreground-active" ? foregroundAuthoredTask(selected, this.state) : undefined;
+		const fallbackInitial = liveInitial ?? initialMessage;
+		this.lastInitialMessage = fallbackInitial;
+		if (this.initialMessageOpen && fallbackInitial) return this.initialMessageDetail(fallbackInitial, width);
+		return { header: fallbackInitial ? initialMessageHeaderLines(fallbackInitial, width, this.theme) : [], body: this.withActionLines(lines) };
 	}
 
 	render(width: number): string[] {
@@ -1361,7 +1421,9 @@ export class SubagentFleetComponent implements Component {
 		}
 		lines.push(this.theme.fg("border", `├${"─".repeat(rosterWidth)}┴${"─".repeat(detailWidth)}┤`));
 		const position = this.snapshot.items.length ? `${this.selected + 1}/${this.snapshot.items.length}` : "0/0";
-		const footer = this.promptAuditOpen
+		const footer = this.initialMessageOpen
+			? ` Esc/i back to conversation · J/K scroll · PgUp/PgDn page · ${position}`
+			: this.promptAuditOpen
 			? ` j/k child · 1/2/3 view · g redo with guidance · c copy · Esc close Prompt Audit · ${position}`
 			: selected?.kind === "external"
 				? ` ${bindingLabel(this.keybindings, "selectUp")}/${bindingLabel(this.keybindings, "selectDown")} job · display-only · ${bindingLabel(this.keybindings, "refresh")} refresh · ${bindingLabel(this.keybindings, "close")} close · ${position}`

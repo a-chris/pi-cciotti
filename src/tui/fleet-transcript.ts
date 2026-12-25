@@ -58,7 +58,13 @@ export interface FleetTranscript {
 	events: FleetTranscriptEvent[];
 	truncated: boolean;
 	warning?: string;
+	/** First user message in the file (the child's initial prompt), when present. Kept out of `events` so callers can pin it outside the scrollable body. */
+	initialMessage?: string;
 }
+
+const INITIAL_MESSAGE_HEAD_BYTES = 512 * 1024;
+const INITIAL_MESSAGE_MAX_SCAN_LINES = 100;
+const REDACTED_INITIAL_PREFIX = "[prompt redacted]";
 
 interface FleetTranscriptReadOptions {
 	trustedRoots: string[];
@@ -239,6 +245,84 @@ function appendTextEvent(
 	events.push({ kind, text: clipped, ...metadata });
 }
 
+function recordMessageText(record: Record<string, unknown>): string | undefined {
+	const direct = stringValue(record.text) ?? stringValue(objectValue(record.message)?.text);
+	if (direct) return direct;
+	const content = objectValue(record.message)?.content ?? record.content;
+	if (typeof content === "string") return stringValue(content);
+	if (!Array.isArray(content)) return undefined;
+	const parts = content.flatMap((block) => {
+		const text = stringValue(objectValue(block)?.text);
+		return text ? [text] : [];
+	});
+	return parts.length ? parts.join("\n") : undefined;
+}
+
+function usableInitialMessage(text: string | undefined): string | undefined {
+	if (!text || !text.trim()) return undefined;
+	const trimmed = text.trim();
+	if (trimmed.startsWith(REDACTED_INITIAL_PREFIX)) return undefined;
+	return safeDisplayText(clipMessage(trimmed));
+}
+
+/** Extension-transcript record kinds that count as child activity; encountering one before a usable user record means the initial prompt is gone, not still to come. */
+const INITIAL_MESSAGE_ACTIVITY_KINDS = new Set(["tool_start", "tool_end", "stderr", "stdout"]);
+
+/**
+ * First user text before any other activity. Preamble records are skipped, not
+ * treated as activity: Pi session metadata (`model_change`,
+ * `thinking_level_change`, `session_info`, …) precedes the first message in a
+ * recorded session file, and the child's `system` message precedes its initial
+ * user message in both file shapes. Stops at the first assistant/tool record
+ * so a later steering message is never mistaken for the initial prompt.
+ */
+function initialMessageFromLines(lines: string[], maxLines = INITIAL_MESSAGE_MAX_SCAN_LINES): string | undefined {
+	let scanned = 0;
+	for (const line of lines) {
+		if (!line.trim()) continue;
+		if (++scanned > maxLines) break;
+		let record: Record<string, unknown> | undefined;
+		try {
+			record = objectValue(JSON.parse(line));
+		} catch {
+			continue;
+		}
+		if (!record) continue;
+		const recordKind = stringValue(record.recordType) ?? stringValue(record.type);
+		if (recordKind === "truncated" || recordKind === "session") continue;
+		if (recordKind && recordKind !== "message") {
+			if (INITIAL_MESSAGE_ACTIVITY_KINDS.has(recordKind)) break;
+			continue;
+		}
+		const role = stringValue(record.role) ?? stringValue(objectValue(record.message)?.role);
+		if (role === "system") continue;
+		if (role !== "user") break;
+		const initial = usableInitialMessage(recordMessageText(record));
+		if (initial) return initial;
+	}
+	return undefined;
+}
+
+function readHeadLines(filePath: string, maxBytes: number): string[] {
+	let fd: number | undefined;
+	try {
+		const noFollow = typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
+		fd = fs.openSync(filePath, fs.constants.O_RDONLY | noFollow);
+		const stat = fs.fstatSync(fd);
+		if (!stat.isFile() || stat.size === 0) return [];
+		const bytesToRead = Math.min(stat.size, maxBytes);
+		const buffer = Buffer.alloc(bytesToRead);
+		fs.readSync(fd, buffer, 0, bytesToRead, 0);
+		const lines = buffer.subarray(0, bytesToRead).toString("utf-8").split(/\r?\n/);
+		// A capped read can end mid-line; that fragment is not a complete record.
+		return bytesToRead < stat.size ? lines.slice(0, -1) : lines;
+	} catch {
+		return [];
+	} finally {
+		if (fd !== undefined) fs.closeSync(fd);
+	}
+}
+
 function parseTranscriptLines(lines: string[], conversationStarted = false): { events: FleetTranscriptEvent[]; malformed: number; explicitTruncation: boolean } {
 	const events: FleetTranscriptEvent[] = [];
 	let malformed = 0;
@@ -350,6 +434,11 @@ export function readFleetTranscript(filePath: string, options: FleetTranscriptRe
 	const recordsOmitted = tail.truncated || tail.lines.length > maxRecords;
 	const selectedLines = tail.lines.slice(-maxRecords);
 	const parsed = parseTranscriptLines(selectedLines, recordsOmitted);
+	// The initial prompt sits at the head of the file, exactly what tail bounding
+	// drops first; recover it with a bounded head scan when the tail missed it.
+	const initialMessage = recordsOmitted
+		? initialMessageFromLines(readHeadLines(validated.resolvedPath, INITIAL_MESSAGE_HEAD_BYTES))
+		: initialMessageFromLines(selectedLines);
 	const warnings = [
 		tail.warning,
 		parsed.malformed > 0 ? `Skipped ${parsed.malformed} malformed transcript record${parsed.malformed === 1 ? "" : "s"}.` : undefined,
@@ -359,6 +448,7 @@ export function readFleetTranscript(filePath: string, options: FleetTranscriptRe
 		events: parsed.events,
 		truncated: tail.truncated || tail.lines.length > maxRecords || parsed.explicitTruncation,
 		...(warnings.length ? { warning: safeDisplayText(warnings.join(" ")) } : {}),
+		...(initialMessage ? { initialMessage } : {}),
 	};
 }
 

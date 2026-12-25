@@ -39,7 +39,8 @@ describe("Fleet inspector structured transcript", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fleet-transcript-"));
 		try {
 			const transcriptPath = writeTranscript(root, [
-				{ recordType: "message", sourceEventType: "initial_prompt", role: "user", text: "large injected task", ts: 1 },
+				{ recordType: "message", sourceEventType: "initial_prompt", role: "user", text: "[prompt redacted]; live Prompt Audit only.", ts: 1 },
+				{ recordType: "message", sourceEventType: "message_end", role: "system", text: "system preamble", ts: 1 },
 				{ recordType: "message", sourceEventType: "message_end", role: "user", text: "Task: large injected task", ts: 2 },
 				{ recordType: "tool_start", toolName: "read", argsPreview: "src/tui/fleet.ts", argsPayload: JSON.stringify({ path: "src/tui/fleet.ts" }), ts: 3 },
 				{ recordType: "tool_end", toolName: "read", ts: 4 },
@@ -52,6 +53,7 @@ describe("Fleet inspector structured transcript", () => {
 			]);
 
 			const transcript = readFleetTranscript(transcriptPath, { trustedRoots: [root] });
+			assert.equal(transcript.initialMessage, "Task: large injected task");
 			assert.deepEqual(transcript.events.map((event) => event.kind), ["tool", "assistant", "tool", "user"]);
 			assert.deepEqual(transcript.events[0], {
 				kind: "tool",
@@ -344,6 +346,57 @@ describe("Fleet inspector structured transcript", () => {
 				assert.equal(tool.error, "command failed");
 				assert.equal(tool.output, "command failed");
 			}
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("skips the redacted initial marker and recovers the initial message when the tail is truncated", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fleet-initial-message-"));
+		try {
+			const transcriptPath = writeTranscript(root, [
+				{ recordType: "message", sourceEventType: "initial_prompt", role: "user", text: "[prompt redacted]; live Prompt Audit only." },
+				{ recordType: "message", sourceEventType: "message_end", role: "system", text: "system preamble" },
+				{ recordType: "message", sourceEventType: "message_end", role: "user", text: "Real initial task" },
+				...Array.from({ length: 8 }, (_, index) => ({ recordType: "message", role: "assistant", text: `response ${index}` })),
+			]);
+			const transcript = readFleetTranscript(transcriptPath, { trustedRoots: [root], maxRecords: 3 });
+			assert.equal(transcript.truncated, true);
+			assert.equal(transcript.initialMessage, "Real initial task");
+			assert.ok(!transcript.events.some((event) => event.kind === "user"), "the initial message must stay out of the scrollable events");
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("recovers the initial message from a recorded Pi session file shape", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fleet-initial-session-"));
+		try {
+			const transcriptPath = writeTranscript(root, [
+				{ type: "session", version: 3, id: "child-session", timestamp: 1, cwd: root },
+				{ type: "model_change", id: "a", parentId: null, timestamp: 2, provider: "test", modelId: "test-model" },
+				{ type: "thinking_level_change", id: "b", parentId: "a", timestamp: 3, thinkingLevel: "high" },
+				{ type: "session_info", id: "c", parentId: "b", timestamp: 4, name: "child" },
+				{ type: "message", id: "d", parentId: "c", timestamp: 5, message: { role: "system", content: [{ type: "text", text: "system preamble" }] } },
+				{ type: "message", id: "e", parentId: "d", timestamp: 6, message: { role: "user", content: [{ type: "text", text: "Task: recorded initial task" }] } },
+				{ type: "message", id: "f", parentId: "e", timestamp: 7, message: { role: "assistant", content: [{ type: "text", text: "working" }] } },
+			]);
+			const transcript = readFleetTranscript(transcriptPath, { trustedRoots: [root] });
+			assert.equal(transcript.initialMessage, "Task: recorded initial task");
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("does not mistake a later supervisor message for the initial message", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fleet-no-initial-"));
+		try {
+			const transcriptPath = writeTranscript(root, [
+				{ recordType: "message", role: "assistant", text: "answer first" },
+				{ recordType: "message", role: "user", text: "steering later" },
+			]);
+			const transcript = readFleetTranscript(transcriptPath, { trustedRoots: [root] });
+			assert.equal(transcript.initialMessage, undefined);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}

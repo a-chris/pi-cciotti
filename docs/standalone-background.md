@@ -16,10 +16,10 @@ Node-hosted npm Pi keeps its existing runner path and is not affected by this vi
 
 ## Official binary gate
 
-On Linux x64 with Node, npm, tar and bubblewrap installed, provision dependencies and the checksum-pinned release separately from execution:
+On Linux x64 with Node, Bun, npm, tar and bubblewrap installed, provision dependencies and the checksum-pinned release separately from execution:
 
 ```bash
-npm ci --ignore-scripts
+bun install --frozen-lockfile --ignore-scripts
 release_dir="$(mktemp -d)"
 url="$(node -p 'require("./test/smoke/standalone-release.json").url')"
 sha="$(node -p 'require("./test/smoke/standalone-release.json").archiveSha256')"
@@ -29,7 +29,7 @@ tar -xzf "$release_dir/release.tar.gz" -C "$release_dir"
 node test/smoke/standalone-matrix.mjs "$release_dir/pi/pi" "$(mktemp -d)/matrix"
 ```
 
-The `official-standalone` CI job runs this gate. Both archive and executable hashes are pinned. Each of 18 modes gets a fresh stage with no filesystem core SDK/shim, empty installation caches and isolated network/PID namespaces. Bare-Bun SDK import must fail; accepted execution uses Pi's actual loader. Missing sandbox support fails rather than skips. Use disk-backed storage: retained stages can occupy several GiB.
+The `official-standalone` CI job runs this gate. Both archive and executable hashes are pinned. Each of 16 modes gets a fresh stage with no filesystem core SDK/shim, empty installation caches and isolated network/PID namespaces. Bare-Bun SDK import must fail; accepted execution uses Pi's actual loader. Missing sandbox support fails rather than skips. Use disk-backed storage: retained stages can occupy several GiB.
 
 The matrix covers public launch/notification, workflows, same-run concurrent sessions, parallel stop, targeted steer/interrupt, child/tool/run deadlines, missing bootstrap, post-spawn persistence/authorization failures, SDK initialization failure, malformed bootstrap input/EOF with an authorized positive control, and competing revival. The provider is deterministic, but SDK sessions, runner and public extension are real. Only startup-failure writes are faulted.
 

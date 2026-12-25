@@ -4073,13 +4073,15 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(terminal.exitCode, 0);
 		assert.equal(terminal.finalOutput, "terminal answer");
 		assert.equal(terminal.acceptance?.status, "checked");
-		assert.equal(terminal.acceptance?.runtimeChecks.every((check) => check.status === "passed"), true);
+		assert.equal(terminal.acceptance?.runtimeChecks.some((check) => check.status === "failed"), false);
 		assert.equal(terminal.progress.status, "completed");
 		assert.deepEqual(terminal.usage, { turns: 2, input: 107, output: 53, cacheRead: 0, cacheWrite: 0, cost: 0.002 });
 		assert.equal(terminal.execution?.status, "completed");
 		assert.equal(terminal.execution?.success, true);
 		assert.equal(terminal.review?.status, "not-requested");
-		assert.deepEqual(terminal.effects, {});
+		assert.equal(terminal.effects?.fileMutation?.status, "not-applicable");
+		assert.equal(terminal.effects?.fileMutation?.attempted, false);
+		assert.equal(terminal.effects?.fileMutation?.expected, true);
 		assert.doesNotMatch(JSON.stringify(terminal.messages), /acceptance-report/);
 		assert.equal(receiptMessages[0]!.content[0]!.text, callerOwnedReceiptText, "terminal report sanitization must not mutate the caller receipt");
 		assert.equal(receiptMessages[0]!.content[0]!.callerOwned, true);

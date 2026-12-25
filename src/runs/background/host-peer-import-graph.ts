@@ -10,6 +10,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -118,12 +119,13 @@ export function collectHostPeerImports(entryPath: string, hostPeerPackages: read
 // Helpers (internal)
 // ---------------------------------------------------------------------------
 
-const __dirname = path.dirname(new URL(import.meta.url).pathname);
+const currentModulePath = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(currentModulePath);
 
-/** Default runner entry resolved relative to this module's location. */
+/** Default runner entry resolved relative to this module's location (.ts in source, .js in the built package). */
 function getDefaultEntry(): string {
 	if (!resolvedDefaultEntry) {
-		resolvedDefaultEntry = path.join(__dirname, "subagent-runner.ts");
+		resolvedDefaultEntry = path.join(__dirname, `subagent-runner${path.extname(currentModulePath)}`);
 	}
 	return resolvedDefaultEntry;
 }

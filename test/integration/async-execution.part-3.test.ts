@@ -622,7 +622,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 
 		const resultPath = await waitForAsyncResultFile(id, 10_000);
 		const payload = JSON.parse(fs.readFileSync(resultPath, "utf-8")) as AsyncResultPayload;
-		const statusPayload = await waitForAsyncState(id, (candidate) => candidate.state === "complete");
+		const statusPayload = await waitForAsyncState(id, (candidate) => candidate.state === "failed");
 
 		assert.equal(payload.success, false);
 		assert.equal(payload.exitCode, 1);
@@ -630,7 +630,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		assert.equal(payload.results[0]?.execution?.success, false);
 		assert.equal(payload.results[0]?.acceptance?.status, "rejected");
 		assert.equal(payload.results[0]?.effects?.fileMutation?.status, "not-applicable");
-		assert.equal(statusPayload.state, "complete");
+		assert.equal(statusPayload.state, "failed");
 		assert.equal(statusPayload.steps?.[0]?.execution?.status, "failed");
 		assert.equal(statusPayload.steps?.[0]?.effects?.fileMutation?.status, "not-applicable");
 	});

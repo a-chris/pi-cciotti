@@ -387,7 +387,17 @@ describe("named workflow resources", () => {
 			assert.equal(commands.length, 1);
 			assert.match(commands[0]!, /\.pi-perl-\$\(basename \"\$R\"\)-auth-fix\"/);
 			assert.match(commands[0]!, /git worktree add "\$P" -b perl\/work-auth-fix/);
-			if ("task" in args && args.task) assert.deepEqual(execution.value, { phase: "plan", plan: "/tmp/perl-fixtures/.pi-perl-fixtures-auth-fix/plan.md", worktree: "/tmp/perl-fixtures/.pi-perl-fixtures-auth-fix", summary: "done" });
+			if ("task" in args && args.task) assert.deepEqual(execution.value, {
+				phase: "executed",
+				plan: "/tmp/perl-fixtures/.pi-perl-fixtures-auth-fix/plan.md",
+				worktree: "/tmp/perl-fixtures/.pi-perl-fixtures-auth-fix",
+				branch: "perl/work-auth-fix",
+				summary: "done",
+				verdict: "OK",
+				fixRounds: 0,
+				findings: [],
+				implementation: "done",
+			});
 			else assert.equal((execution.value as { branch: string }).branch, "perl/work-auth-fix");
 		}
 	});

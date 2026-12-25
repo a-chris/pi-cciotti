@@ -20,7 +20,7 @@ authorize a launch.
 - **Advisory review**: use fresh-context `reviewer` agents for adversarial code review; `oracle` reads a summary brief of the parent's decisions, so escalate to it when inherited decisions, drift, model routing, root cause, or hard tradeoffs matter
 - **Implementation handoff**: have `oracle` advise, then `worker` implement only after an approved direction
 - **Recon and planning**: use `scout`, then write a plan when needed
-- **Parallel exploration**: run multiple non-conflicting tasks concurrently
+- **Parallel exploration**: run non-conflicting tasks concurrently; large changes with disjoint layers use layer fanout (see below)
 - **Regular skill specialists**: when the operator's request or instructions name a relevant specialization, use it to select a small fresh-context fanout
 - **Long-running work**: launch async/background runs and inspect them later. For mutation-capable work, bound the delivery slice and elapsed runtime, then request checkpoints after active tool work returns. Reserve hard tool-call caps for explicitly read-only children.
 - **Subagent control**: watch needs-attention signals and soft-interrupt only when a delegated run is genuinely blocked
@@ -170,6 +170,15 @@ subagent_workflow({
 })
 ```
 
+### Layer fanout technique
+
+Optional for a large change whose layers have disjoint files and no shared pending contract; one child handling the whole change stays valid. Launch one `scout` per layer in a single `runs.all`, naming each layer's paths and symbols. Scouts do not edit source files and can share one checkout.
+
+- Split only on disjoint files with no unmerged contract; never split across a shared seam.
+- After scouts report, run one `worker` per independent layer with `worktree: true`, giving each only its layer's files and scout context.
+- Run dependent or overlapping layers sequentially, one `worker` per layer in one shared worktree.
+- The parent owns sequencing, merge, and final validation. Children never spawn subagents or edit outside their layer.
+
 ## Builtin Agents
 
 Builtin agents load at the lowest priority. Project agents override user agents,
@@ -178,7 +187,7 @@ and user/project agents override builtins with the same name.
 | Agent | Purpose | Recommended tier | Typical output / role |
 |-------|---------|-------|------------------------|
 | `scout` | Fast codebase recon | fast worker/scout tier | Writes `context.md` handoff material |
-| `worker` | Implementation and approved oracle handoffs | capable worker tier | Single-writer implementation with decision escalation |
+| `worker` | Implementation of one layer and approved oracle handoffs | capable worker tier | One-layer writer with decision escalation |
 | `reviewer` | Review specialist | strong reviewer tier; high thinking for serious reviews | Default recipes are review-only; tools include edit/write when a fix pass is explicit |
 | `researcher` | Web research brief generator | inherits configured default | Writes `research.md` |
 | `delegate` | Lightweight generic delegate | inherits configured default | No fixed output; generic delegated work |

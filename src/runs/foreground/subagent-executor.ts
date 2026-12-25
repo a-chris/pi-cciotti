@@ -2286,10 +2286,12 @@ async function loadSummaryBriefsForLaunch(input: {
 		if (!shouldSummaryAgent(input.contextPolicy, agentName) || seen.has(agentName)) continue;
 		seen.add(agentName);
 		try {
+			const agent = input.agents.find((candidate) => candidate.name === agentName);
 			const brief = await generateContextBrief({
 				sessionFile: parentSessionFile ?? "",
 				agentName,
-				contextBrief: input.agents.find((agent) => agent.name === agentName)?.contextBrief,
+				agentDescription: agent?.description,
+				contextBrief: agent?.contextBrief,
 				config: input.config.summaryContext,
 				ctx: input.ctx,
 				signal: input.signal,

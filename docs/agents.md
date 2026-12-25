@@ -39,17 +39,17 @@ Builtins load at the lowest priority, so a user or project agent with the same n
 
 | Agent | Use it when you want... |
 |-------|--------------------------|
-| `scout` | Fast local codebase recon: relevant files, entry points, data flow, risks, and where another agent should start. |
+| `scout` | Fast codebase recon of one named area: relevant files, entry points, data flow, risks, and starting points. Optionally one per area when a change splits. |
 | `researcher` | Web/docs research with sources: official docs, specs, benchmarks, recent changes, and a concise research brief. |
 | `evidence-auditor` | Independent evidence review of important claims in an existing research brief. |
 | `planner` | An executable `plan.md` for the brainstormed direction: scoped steps with verification commands. It plans, never implements. |
-| `worker` | Implementation work, including approved oracle handoffs. It edits files, validates, and escalates unapproved decisions instead of guessing. |
+| `worker` | Implementation of one non-overlapping layer, including approved oracle handoffs. Edits only assigned files, validates, and escalates unapproved decisions. |
 | `reviewer` | Code review and small fixes. It checks the implementation against the task/plan, tests, edge cases, and simplicity. |
 | `oracle` | A second opinion before acting. It challenges assumptions, catches drift, and recommends the safest next move without editing. |
 | `copywriter` | Clear, factual, well-structured prose for docs, READMEs, changelogs, wiki pages, notes, and PR descriptions. Read-only: it returns the text and the caller applies it to the file. |
 | `delegate` | A lightweight general delegate when you want a child agent that behaves close to the parent session. |
 
-Rule of thumb: `scout` before you understand the code, `planner` to settle the plan before implementing, `researcher` before you trust external facts, `evidence-auditor` before you rely on important research, `copywriter` before you write prose about the work, `worker` to implement, `reviewer` to check, and `oracle` when the decision itself feels risky.
+Rule of thumb: `scout` before you understand the code (optionally one per area when a change splits), `planner` to settle the plan before implementing, `researcher` before you trust external facts, `evidence-auditor` before you rely on important research, `copywriter` before you write prose about the work, `worker` to implement one layer (optionally parallel in isolated worktrees), `reviewer` to check, and `oracle` when the decision itself feels risky.
 
 `oracle` is an advisory reviewer that critiques direction and proposes an execution prompt without editing files. `advisor` is the same bundled role under the Claude Code-compatible name.
 
@@ -167,7 +167,7 @@ Use these fields when an agent should see more:
 | `inheritSkills: true` | Let the child see Pi's discovered skills catalog. |
 | `defaultContext: fork` | Prefer forked session context for this agent. The call cannot override it — mode is agent-owned (M2). If the parent has no persisted session file or current leaf yet, the implicit default falls back to `fresh` without a failed first attempt. Explicit launch `context` is internal/extension-only and `context: "fork"` remains strict when set. |
 | `defaultContext: summary` | Prefer a role-directed context brief distilled from the parent session for this agent. The brief is prepended to the child task (alongside a launch `prequel` when one is supplied; the prequel is consumed only for `fork`/`summary` modes and stays absent for `fresh`). Generation failures (or a missing persisted parent session) fall back to `fresh` with a warning and never abort the run. |
-| `contextBrief` | Optional role-directed instruction shaping the agent's `summary` context brief (for example a scout wants entry points and open questions, a reviewer wants decisions and diffs). Absent, a generic distillation instruction is used. Declaring it does not enable summary mode — the mode comes only from the agent's own `defaultContext`. |
+| `contextBrief` | Optional role-directed instruction shaping the agent's `summary` context brief (for example a scout wants entry points and open questions, a reviewer wants decisions and diffs). Absent, the built-in distillation instruction applies and the agent's `description` still shapes the brief. The child has no access to the parent conversation, so the brief carries the requirements and critical state its job needs. Declaring it does not enable summary mode — the mode comes only from the agent's own `defaultContext`. |
 
 Builtin agents opt into repository instruction inheritance by default so they follow repo-specific rules out of the box, but global context remains excluded unless `inheritGlobalContext: true` is set. This changes the behavior of existing agents that previously received global context as part of `inheritProjectContext: true`. `delegate` also uses append mode because its job is orchestration inside the parent workflow.
 
